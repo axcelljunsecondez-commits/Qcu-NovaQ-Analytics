@@ -11,6 +11,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
@@ -22,6 +23,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.db import generation_guards
 from backend.db.base import Base
+from backend.db.payment_models import PaymentEvent, PaymentOrder, PaymentOrderKey
 
 
 def new_generation() -> str:
@@ -71,6 +73,49 @@ class User(Base):
     auth_challenges: Mapped[list[AuthChallenge]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+
+
+class CreditGrant(Base):
+    __tablename__ = "credit_grants"
+    __table_args__ = (
+        CheckConstraint("kind IN ('trial', 'top_up', 'monthly')", name="ck_credit_grant_kind"),
+        CheckConstraint("amount > 0 AND remaining BETWEEN 0 AND amount", name="ck_credit_grant_balance"),
+        CheckConstraint(
+            "(kind = 'trial' AND expires_at IS NULL) OR (kind <> 'trial' AND expires_at IS NOT NULL)",
+            name="ck_credit_grant_expiration",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    amount: Mapped[int] = mapped_column(Integer)
+    remaining: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+Index("ix_credit_grant_account_expiration", CreditGrant.user_id, CreditGrant.expires_at)
+Index(
+    "uq_credit_grant_trial", CreditGrant.user_id, unique=True,
+    sqlite_where=(CreditGrant.kind == "trial"),
+    postgresql_where=(CreditGrant.kind == "trial"),
+)
+
+
+class CreditAction(Base):
+    __tablename__ = "credit_actions"
+    __table_args__ = (CheckConstraint("charged >= 0", name="ck_credit_action_charged"),)
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(36), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(24))
+    charged: Mapped[int] = mapped_column(Integer)
+    allocation: Mapped[list[dict[str, int]]] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    status_code: Mapped[int] = mapped_column(Integer)
+    response_zlib: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class AuthIdentity(Base):

@@ -8,6 +8,7 @@ import { AppLayout } from './components/layout/AppLayout'
 import { PublicShell } from './components/layout/PublicShell'
 import { AnalysisWorkspace } from './components/analysis/AnalysisWorkspace'
 import { ApiState } from './components/ui/ApiState'
+import { tokensUiEnabled } from './api/tokenPayments'
 
 // oxlint-disable react/only-export-components -- router module intentionally owns lazy route components and router config
 const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })))
@@ -29,6 +30,7 @@ const ReportsPage = lazy(() =>
 const HelpPage = lazy(() => import('./pages/HelpPage').then((m) => ({ default: m.HelpPage })))
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })))
 const AnalysesPage = lazy(() => import('./pages/AnalysesPage').then((m) => ({ default: m.AnalysesPage })))
+const TokensPage = lazy(() => import('./pages/TokensPage').then((m) => ({ default: m.TokensPage })))
 const NewAnalysisPage = lazy(() => import('./pages/NewAnalysisPage').then((m) => ({ default: m.NewAnalysisPage })))
 const AnalysisSetupPage = lazy(() => import('./pages/AnalysisSetupPage').then((m) => ({ default: m.AnalysisSetupPage })))
 const DecisionEndpointPage = lazy(() => import('./components/analysis/DecisionEndpointPage').then((m) => ({ default: m.DecisionEndpointPage })))
@@ -116,6 +118,7 @@ export function createAppRouter() {
               element: <AppLayout />,
               children: [
                 { path: '/analyses', element: <AnalysesPage /> },
+                ...(tokensUiEnabled ? [{ path: '/tokens', element: <TokensPage /> }] : []),
                 { path: '/analyses/new', element: <NewAnalysisPage /> },
                 {
                   path: '/analyses/:analysisId',

@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { SELECTED_LOAD_METHOD_V1, type SelectedDecision, type SelectedValidationQueue, type SimMcOut, type SimValidateOut } from '../../api/types'
 import {
   createWorkflowDecision,
+  hasUnconfirmedDecision,
   runSelectedDecision,
   runSelectedMc,
   runSelectedValidation,
@@ -13,10 +14,12 @@ import {
   runWorkflowMcCurrent,
   runWorkflowValidation,
   runWorkflowValidationCurrent,
+  workflowDecisionCreditContext,
   type CheckVerdict,
   type FullDayPeriod,
 } from '../../api/workflow'
 import { fmt, fmtDecimal, fmtPct, fmtPctDecimal } from '../../lib/format'
+import { localCreditsEnabled } from '../../lib/creditProtocol'
 import {
   MC_MAX_TRIALS,
   decisionStatusLabel,
@@ -214,7 +217,14 @@ function SeparatePlanChecks({ context }: { context: SimulationContext }) {
     onError,
   })
   const validationRun = useMutation({ mutationFn: () => runSelectedValidation(analysisId), onSuccess: refresh, onError })
-  const decisionRun = useMutation({ mutationFn: () => runSelectedDecision(analysisId), onSuccess: refresh, onError })
+  const creditContext = localCreditsEnabled ? workflowDecisionCreditContext(workflow, settings) : undefined
+  const decisionRun = useMutation({
+    mutationFn: () => creditContext === undefined
+      ? runSelectedDecision(analysisId)
+      : runSelectedDecision(analysisId, creditContext),
+    onSuccess: refresh,
+    onError,
+  })
   const hasDes = suggestedRun(context)?.kind === 'separate'
   const mcEvidence = mcRun.data?.evidence ?? workflow.mc ?? null
   const mcResult = mcEvidence && isSelectedMcResult(mcEvidence.result) && mcEvidence.result.scenario_id === scenario.id ? mcEvidence.result : null
@@ -234,8 +244,10 @@ function SeparatePlanChecks({ context }: { context: SimulationContext }) {
     if (problem) return setError(problem)
     setError(null)
     try {
-      await mcRun.mutateAsync()
-      await validationRun.mutateAsync()
+      if (creditContext === undefined || !await hasUnconfirmedDecision(analysisId, true, creditContext)) {
+        await mcRun.mutateAsync()
+        await validationRun.mutateAsync()
+      }
       await decisionRun.mutateAsync()
     } catch {
       // Each step reports its own error; later steps do not run.
@@ -419,7 +431,19 @@ function LegacyPlanChecks({ context }: { context: SimulationContext }) {
     onSuccess: refresh,
     onError,
   })
-  const decisionRun = useMutation({ mutationFn: () => createWorkflowDecision(analysisId), onSuccess: refresh, onError })
+  const fullDay = workflow.decision_basis === 'full_day_run'
+  const creditContext = localCreditsEnabled
+    ? workflowDecisionCreditContext(workflow, fullDay
+      ? settings
+      : [validationHours, validationTrials, validationSeed, settings.threshold, settings.cap])
+    : undefined
+  const decisionRun = useMutation({
+    mutationFn: () => creditContext === undefined
+      ? createWorkflowDecision(analysisId)
+      : createWorkflowDecision(analysisId, creditContext),
+    onSuccess: refresh,
+    onError,
+  })
   const mcRows = mcRun.data?.evidence.result.results ?? workflow.mc?.result.results ?? []
   const mcSeed = (mcRun.data?.evidence ?? workflow.mc)?.params.seed
   const validationEvidence = validationRun.data?.evidence ?? workflow.validation
@@ -471,7 +495,6 @@ function LegacyPlanChecks({ context }: { context: SimulationContext }) {
   const staleDecision = workflow.decision_stale
   const running = mcRun.isPending || validationRun.isPending || decisionRun.isPending
   // OD-UX-13 "Full-day run first": the server names the basis a new Decision will use.
-  const fullDay = workflow.decision_basis === 'full_day_run'
   const needsSuggestedRun = fullDay && workflow.full_day_run_id === null
   const usedRun = decision?.basis === 'full_day_run' ? decision.facts?.full_day_run ?? null : null
   const checkedPeriods = fullDay && savedDecision && decision.basis === 'full_day_run' && decision.scenario_id === context.scenario?.id
@@ -508,8 +531,10 @@ function LegacyPlanChecks({ context }: { context: SimulationContext }) {
     if (problem) return setError(problem)
     setError(null)
     try {
-      if (fullDay) await mcRun.mutateAsync()
-      else await validationRun.mutateAsync()
+      if (creditContext === undefined || !await hasUnconfirmedDecision(analysisId, false, creditContext)) {
+        if (fullDay) await mcRun.mutateAsync()
+        else await validationRun.mutateAsync()
+      }
       await decisionRun.mutateAsync()
     } catch {
       // The failing step shows its error.

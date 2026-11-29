@@ -28,12 +28,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.api.analyses import own_analysis
+from backend.api.credit_gate import CreditRoute
 from backend.api.current_dataset import is_for_planning, is_successfully_processed
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.scenarios import setup_fingerprint
@@ -87,7 +87,7 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
-class _FiniteValidationRoute(APIRoute):
+class _FiniteValidationRoute(CreditRoute):
     """Keep a request carrying NaN or ±Infinity a 422, as spec section 11 requires.
 
     FastAPI's default validation response echoes each offending input. A non-finite input cannot be

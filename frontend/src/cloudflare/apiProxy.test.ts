@@ -58,6 +58,37 @@ describe('stripApiPrefix', () => {
 })
 
 describe('proxyApiRequest', () => {
+  it('forwards payment headers only on their intended POST routes and retains the webhook body bytes', async () => {
+    const fetchMock = stubFetch(Response.json({ ok: true }))
+    const incomingHeaders = {
+      'Paymongo-Signature': 'synthetic-signature',
+      'Idempotency-Key': 'synthetic-order-key',
+      'Content-Type': 'application/json',
+      Cookie: 'novaq_session=fixture',
+      'X-CSRF-Token': 'fixture',
+    }
+    const body = new TextEncoder().encode('{ "order": "₱49",\n  "ok": true }')
+    for (const [method, path, signature, idempotency] of [
+      ['POST', '/billing/webhooks/paymongo', true, false],
+      ['POST', '/billing/orders', false, true],
+      ['POST', '/billing/other', false, false],
+      ['GET', '/billing/webhooks/paymongo', false, false],
+    ] as const) {
+      await proxyApiRequest(pagesRequest(`https://novaq.pages.dev/api${path}`, {
+        method, headers: incomingHeaders, body: method === 'POST' ? body : undefined,
+      }), env)
+      const [url, init] = fetchMock.mock.calls.at(-1)!
+      const sent = init.headers as Headers
+      expect(url).toBe(API + path)
+      expect(sent.get('Paymongo-Signature')).toBe(signature ? incomingHeaders['Paymongo-Signature'] : null)
+      expect(sent.get('Idempotency-Key')).toBe(idempotency ? incomingHeaders['Idempotency-Key'] : null)
+      expect(sent.get('cookie')).toBe(signature ? null : incomingHeaders.Cookie)
+      expect(sent.get('x-csrf-token')).toBe(signature ? null : incomingHeaders['X-CSRF-Token'])
+      expect(sent.get('X-NovaQ-Proxy-Version')).toBe('1')
+      if (method === 'POST') expect(Array.from(new Uint8Array(init.body as ArrayBuffer))).toEqual(Array.from(body))
+    }
+  })
+
   it('signs the exact upstream method and path using incoming Cloudflare client IP', async () => {
     const fetchMock = stubFetch(Response.json({ ok: true }, {
       headers: { 'X-NovaQ-Proxy-Signature': 'must-not-escape' },

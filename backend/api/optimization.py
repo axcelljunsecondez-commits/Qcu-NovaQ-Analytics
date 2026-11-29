@@ -7,6 +7,7 @@ import math
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from backend.api.credit_gate import CreditRoute
 from backend.api.deps import get_current_user, user_rate_limit
 from backend.queueing_engine.config import (
     DEFAULT_MAX_SERVERS,
@@ -19,6 +20,7 @@ from backend.queueing_engine.services.optimization import optimize_segment
 router = APIRouter(
     prefix="/optimize",
     tags=["optimization"],
+    route_class=CreditRoute,
     dependencies=[Depends(user_rate_limit("compute"))],
 )
 

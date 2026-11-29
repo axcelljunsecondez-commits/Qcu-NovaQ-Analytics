@@ -1,6 +1,8 @@
 import { useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { breadcrumbKeys } from './navigation'
+import { tokensUiEnabled } from '../../api/tokenPayments'
+import { TokenBalanceLink } from './TokenBalanceLink'
 
 export function AppHeader() {
   const { t } = useTranslation()
@@ -18,6 +20,7 @@ export function AppHeader() {
           </ol>
         </nav>
       ) : <span />}
+      {tokensUiEnabled && <TokenBalanceLink />}
     </header>
   )
 }

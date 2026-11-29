@@ -24,12 +24,16 @@ from backend.api.account import router as account_router
 from backend.api.analyses import router as analyses_router
 from backend.api.analysis import router as analysis_router
 from backend.api.auth_routes import router as auth_router
+from backend.api.billing import router as billing_router
+from backend.api.credit_gate import PAID_ROUTES
 from backend.api.datasets import router as datasets_router
 from backend.api.deps import get_current_user
 from backend.api.email_delivery import build_email_sender
 from backend.api.google_auth import OfficialGoogleTokenVerifier
 from backend.api.onboarding import router as onboarding_router
 from backend.api.optimization import router as optimization_router
+from backend.api.payment_provider import PayMongoTest, SimulatedProvider
+from backend.api.payments import router as payment_router
 from backend.api.plan_reports import router as plan_reports_router
 from backend.api.proxy_assertion import NonceReplayCache, ProxyAssertionMiddleware
 from backend.api.public_calculator import router as public_calculator_router
@@ -44,6 +48,7 @@ from backend.api.supervisor_schedule import router as supervisor_schedule_router
 from backend.api.templates import router as templates_router
 from backend.api.users import router as users_router
 from backend.api.workflow import router as workflow_router
+from backend.db.credits import CreditSession
 from backend.db.session import create_engine_for
 from backend.db.session import get_db as global_get_db
 from backend.operations.migration_status import code_config, required_heads, schema_head_problem
@@ -82,7 +87,8 @@ class CsrfDoubleSubmitMiddleware:
         session_cookie = cookies.get(settings.session_cookie_name)
         path = scope["path"]
         exempt = any(path == family or path.startswith(family + "/") for family in self.EXEMPT_FAMILIES)
-        if method not in self.SAFE_METHODS and session_cookie and not exempt:
+        chargeable = settings.local_credits and method == "POST" and path.rstrip("/") in PAID_ROUTES
+        if method not in self.SAFE_METHODS and session_cookie and (not exempt or chargeable):
             header = _header_from_scope(scope, "x-csrf-token")
             cookie = cookies.get(settings.csrf_cookie_name)
             if not header or not cookie or header != cookie:
@@ -265,12 +271,13 @@ def create_app(
 
     SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
-    def get_db():
-        db: Session = SessionFactory()
-        try:
+    def get_db(request: Request):
+        credit_db: CreditSession | None = getattr(request.state, "credit_db", None)
+        if credit_db is not None:
+            yield credit_db
+            return
+        with SessionFactory() as db:
             yield db
-        finally:
-            db.close()
 
     # G7 (decision D2): only production checks the database revision. Every other environment builds
     # the app exactly as before, with no lifespan.
@@ -281,6 +288,19 @@ def create_app(
         lifespan=_schema_revision_guard(engine) if guard_schema else None,
     )
     app.state.settings = settings
+    if settings.local_credits:
+        app.state.credit_session_factory = sessionmaker(
+            bind=engine, class_=CreditSession, autoflush=False, expire_on_commit=False,
+        )
+        app.include_router(billing_router)
+        if settings.gcash_mode != "off":
+            if settings.gcash_mode == "simulator":
+                app.state.payment_provider = SimulatedProvider()
+            else:
+                app.state.payment_provider = PayMongoTest(
+                    settings.paymongo_test_key or "", settings.paymongo_test_webhook_secret or "", settings.public_app_url,
+                )
+            app.include_router(payment_router)
     app.state.email_sender = email_sender or build_email_sender(settings)
     app.state.google_token_verifier = google_token_verifier or OfficialGoogleTokenVerifier()
     app.state.logger = logger

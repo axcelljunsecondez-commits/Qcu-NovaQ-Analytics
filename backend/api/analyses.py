@@ -18,6 +18,7 @@ from backend.api.current_dataset import PLANNING, REVIEW, is_successfully_proces
 from backend.api.datasets import _to_out as dataset_out
 from backend.api.datasets import current_dataset_ids
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
+from backend.api.deps import own_analysis as own_analysis
 from backend.api.scenarios import scenario_out
 from backend.api.settings import Settings
 from backend.api.shared_aggregate_upload import router as shared_aggregate_upload_router
@@ -76,13 +77,6 @@ def _to_out(analysis: AnalysisProject) -> dict:
         "created_at": analysis.created_at,
         "updated_at": analysis.updated_at,
     }, context=STORED_SETUP).model_dump(mode="json")
-
-
-def own_analysis(db: Session, user: User, analysis_id: int) -> AnalysisProject:
-    analysis = db.get(AnalysisProject, analysis_id)
-    if analysis is None or analysis.user_id != user.id:
-        raise HTTPException(status_code=404, detail="Analysis not found.")
-    return analysis
 
 
 @router.get("")

@@ -125,6 +125,23 @@ class Settings:
         self.environment = os.environ.get("NOVAQ_ENV", "development").strip().lower()
         if self.environment not in {"development", "test", "integration", "production"}:
             raise ValueError("NOVAQ_ENV must be development, test, integration, or production")
+        self.local_credits = _bool("NOVAQ_LOCAL_CREDITS", False)
+        if self.local_credits and self.environment not in {"development", "test"}:
+            raise ValueError("NOVAQ_LOCAL_CREDITS is available only in development or test")
+        self.gcash_mode = os.environ.get("NOVAQ_GCASH_MODE", "off").strip().lower()
+        if self.gcash_mode not in {"off", "simulator", "paymongo_test"}:
+            raise ValueError("NOVAQ_GCASH_MODE must be off, simulator, or paymongo_test")
+        if self.gcash_mode != "off" and not self.local_credits:
+            raise ValueError("Test checkout requires NOVAQ_LOCAL_CREDITS in development or test")
+        self.paymongo_test_key = env_value("NOVAQ_PAYMONGO_TEST_KEY") if self.gcash_mode == "paymongo_test" else None
+        self.paymongo_test_webhook_secret = (
+            env_value("NOVAQ_PAYMONGO_TEST_WEBHOOK_SECRET") if self.gcash_mode == "paymongo_test" else None
+        )
+        if self.gcash_mode == "paymongo_test":
+            if not self.paymongo_test_key or not self.paymongo_test_key.startswith("sk_test_"):
+                raise ValueError("PayMongo requires a secret test API key")
+            if not self.paymongo_test_webhook_secret:
+                raise ValueError("PayMongo requires a test webhook signing secret")
         self.proxy_mode = os.environ.get("NOVAQ_PROXY_MODE", "direct").strip().lower()
         if self.proxy_mode not in {"direct", "pages_signed"}:
             raise ValueError("NOVAQ_PROXY_MODE must be direct or pages_signed")
@@ -169,6 +186,8 @@ class Settings:
         self.allowed_origins = _origins(raw_origins) if raw_origins else []
         self.cors_methods = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
         self.cors_headers = ["Content-Type", "X-CSRF-Token", "X-Request-ID"]
+        if self.local_credits:
+            self.cors_headers.append("Idempotency-Key")
 
         self.email_delivery_mode = os.environ.get("EMAIL_DELIVERY_MODE", "console").strip().lower()
         if self.email_delivery_mode not in {"console", "smtp"}:
