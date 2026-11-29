@@ -11,9 +11,8 @@ import { QueueSimulationPage } from './QueueSimulationPage'
 import { DecisionEndpointPage } from '../components/analysis/DecisionEndpointPage'
 import { ResultsPage } from './ResultsPage'
 
-// A dataset upload or deletion can change which dataset is current for an analysis. The workflow
-// evidence cached for the replaced dataset must never be shown again, not even while the fresh
-// workflow request is in flight.
+// An upload can replace the current dataset. The cached workflow evidence for the old dataset
+// must stay hidden while fresh requests are in flight. Manage Data protects planning datasets.
 
 const getWorkflowMock = vi.fn()
 const getAnalysisMock = vi.fn()
@@ -21,7 +20,7 @@ const getAnalysisCurrentMock = vi.fn()
 const listAnalysisDatasetsMock = vi.fn()
 const uploadAnalysisDatasetMock = vi.fn()
 const listDatasetsMock = vi.fn()
-const deleteDatasetMock = vi.fn()
+const deleteDatasetsMock = vi.fn()
 const listScenariosMock = vi.fn()
 const unexpectedCall = vi.fn()
 
@@ -69,7 +68,7 @@ vi.mock('../api/scenarios', () => ({
 
 vi.mock('../api/datasets', () => ({
   listDatasets: (...args: unknown[]) => listDatasetsMock(...args),
-  deleteDataset: (...args: unknown[]) => deleteDatasetMock(...args),
+  deleteDatasets: (...args: unknown[]) => deleteDatasetsMock(...args),
   uploadDataset: (...args: unknown[]) => unexpectedCall(...args),
 }))
 
@@ -141,6 +140,7 @@ function queueSetup(structure: 'separate_queues' | 'shared_queue') {
 const server = {
   structure: 'separate_queues' as 'separate_queues' | 'shared_queue',
   datasets: [] as number[], // highest id first; every one successfully processed
+  reviewFiles: [] as number[],
   evidenceFor: null as number | null, // the dataset the latest stored runs were computed on
 }
 
@@ -215,6 +215,10 @@ function datasetRow(id: number) {
     id, analysis_id: 7, name: `Week ${id}`, source_filename: `week-${id}.csv`, source_format: 'csv', row_count: 1,
     validation: { ok: true, message: 'Input data is valid.' }, created_at: '2026-09-13T00:00:00Z', normalized: null,
   }
+}
+
+function generation(id: number) {
+  return id.toString(16).padStart(32, '0')
 }
 
 let workflowGate: Promise<void> | null = null
@@ -320,14 +324,17 @@ async function deleteOnDatasets(user: ReturnType<typeof userEvent.setup>, datase
   await user.click(screen.getByRole('link', { name: 'Open Datasets' }))
   const row = (await screen.findByRole('rowheader', { name: `Week ${datasetId}` })).closest('tr')
   expect(row).not.toBeNull()
-  await user.click(within(row as HTMLElement).getByRole('button', { name: 'Delete' }))
-  await waitFor(() => expect(deleteDatasetMock).toHaveBeenCalledWith(datasetId))
+  await user.click(within(row as HTMLElement).getByRole('checkbox'))
+  await user.click(screen.getByRole('button', { name: 'Delete selected' }))
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete selected' }))
+  await waitFor(() => expect(deleteDatasetsMock).toHaveBeenCalledWith([{ id: datasetId, generation: generation(datasetId) }]))
   await waitFor(() => expect(screen.queryByRole('rowheader', { name: `Week ${datasetId}` })).not.toBeInTheDocument())
 }
 
 beforeEach(() => {
   server.structure = 'separate_queues'
   server.datasets = [11]
+  server.reviewFiles = []
   server.evidenceFor = 11
   workflowGate = null
   getWorkflowMock.mockReset().mockImplementation(async () => {
@@ -347,7 +354,12 @@ beforeEach(() => {
     return { dataset: { id, analysis_id: 7, name: `Week ${id}` }, rows: [], kpis: {}, explanations: [], selected_model: 'Parallel M/G/1' }
   })
   listAnalysisDatasetsMock.mockReset().mockImplementation(async () => ({ datasets: server.datasets.map(datasetRow) }))
-  listDatasetsMock.mockReset().mockImplementation(async () => ({ datasets: server.datasets.map(datasetRow) }))
+  listDatasetsMock.mockReset().mockImplementation(async () => ({
+    datasets: [
+      ...server.datasets.map((id) => ({ ...datasetRow(id), purpose: 'planning', generation: generation(id), can_delete: false })),
+      ...server.reviewFiles.map((id) => ({ ...datasetRow(id), purpose: 'review', generation: generation(id), can_delete: true })),
+    ],
+  }))
   scenariosGate = null
   listScenariosMock.mockReset().mockImplementation(async () => {
     if (scenariosGate) await scenariosGate
@@ -358,12 +370,13 @@ beforeEach(() => {
     server.datasets = [id, ...server.datasets]
     return { dataset: { ...datasetRow(id), validation: { ok: true, message: `Dataset ${id} processed.` } } }
   })
-  deleteDatasetMock.mockReset().mockImplementation(async (id: number) => {
-    server.datasets = server.datasets.filter((item) => item !== id)
-    return { detail: 'Dataset deleted.' }
+  deleteDatasetsMock.mockReset().mockImplementation(async (targets: { id: number }[]) => {
+    const ids = targets.map(({ id }) => id)
+    if (ids.some((id) => !server.reviewFiles.includes(id))) throw new Error('Protected file')
+    server.reviewFiles = server.reviewFiles.filter((id) => !ids.includes(id))
+    return { deleted_ids: ids }
   })
   unexpectedCall.mockReset()
-  vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
 
 afterEach(() => {
@@ -412,61 +425,43 @@ describe('Current dataset changes and cached workflow evidence', () => {
     expect(watch.stop()).toEqual([])
   })
 
-  it('never shows the deleted current dataset\'s Current runs, and names the dataset that is current again', async () => {
+  it('protects current and historical planning datasets in Manage Data', async () => {
     server.datasets = [12, 11]
     server.evidenceFor = 12
     const user = userEvent.setup()
     renderApp(SIMULATION_CHECKS)
     expect(await screen.findByText('CURRENT configuration')).toBeInTheDocument()
 
-    await deleteOnDatasets(user, 12)
-    const release = holdWorkflowRequests()
-    const watch = watchForText(CURRENT_EVIDENCE_TEXT)
-    const requestsBefore = getWorkflowMock.mock.calls.length
-    await user.click(screen.getByRole('link', { name: 'Open Simulate' }))
-    expect(watch.seen()).toEqual([])
-    await waitFor(() => expect(getWorkflowMock.mock.calls.length).toBeGreaterThan(requestsBefore))
-    expect(watch.seen()).toEqual([])
-
-    release()
-    expect(await screen.findByText('No current run for dataset #11.')).toBeInTheDocument()
-    expect(watch.stop()).toEqual([])
+    await user.click(screen.getByRole('link', { name: 'Open Datasets' }))
+    expect(await screen.findByRole('checkbox', { name: 'Select week-12.csv' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Select week-11.csv' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Delete selected' })).toBeDisabled()
+    expect(deleteDatasetsMock).not.toHaveBeenCalled()
   })
 
-  it('shows no Current runs and no dataset number once the analysis\'s only dataset is deleted', async () => {
+  it('keeps the only planning dataset and its Current runs available', async () => {
     server.datasets = [12]
     server.evidenceFor = 12
     const user = userEvent.setup()
     renderApp(SIMULATION_CHECKS)
     expect(await screen.findByText('CURRENT configuration')).toBeInTheDocument()
 
-    await deleteOnDatasets(user, 12)
-    const release = holdWorkflowRequests()
-    const watch = watchForText([...CURRENT_EVIDENCE_TEXT, 'No current run for dataset'])
-    const requestsBefore = getWorkflowMock.mock.calls.length
-    const lookupsBefore = getAnalysisCurrentMock.mock.calls.length
+    await user.click(screen.getByRole('link', { name: 'Open Datasets' }))
+    expect(await screen.findByRole('checkbox', { name: 'Select week-12.csv' })).toBeDisabled()
     await user.click(screen.getByRole('link', { name: 'Open Simulate' }))
-    expect(watch.seen()).toEqual([])
-    await waitFor(() => expect(getWorkflowMock.mock.calls.length).toBeGreaterThan(requestsBefore))
-
-    release()
-    expect(await screen.findByTestId('run-status')).toHaveTextContent('Not run')
-    await waitFor(() => expect(getAnalysisCurrentMock.mock.calls.length).toBeGreaterThan(lookupsBefore))
-    await waitFor(() => expect(getAnalysisCurrentMock.mock.results.at(-1)?.type).toBe('return'))
-    // Run controls live on Key Results; Checks keeps only the Current run status.
-    expect(screen.queryByRole('button', { name: 'Run full operation' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Run period by period' })).not.toBeInTheDocument()
-    expect(watch.stop()).toEqual([])
+    expect(await screen.findByText('CURRENT configuration')).toBeInTheDocument()
+    expect(deleteDatasetsMock).not.toHaveBeenCalled()
   })
 
-  it('keeps showing the current dataset\'s runs when a non-current dataset is deleted', async () => {
+  it('keeps showing the current dataset\'s runs when a review-only file is deleted', async () => {
     server.datasets = [12, 11]
+    server.reviewFiles = [10]
     server.evidenceFor = 12
     const user = userEvent.setup()
     const { queryClient } = renderApp(SIMULATION_CHECKS)
     expect(await screen.findByText('CURRENT configuration')).toBeInTheDocument()
 
-    await deleteOnDatasets(user, 11)
+    await deleteOnDatasets(user, 10)
     await user.click(screen.getByRole('link', { name: 'Open Simulate' }))
     expect(await screen.findByText('CURRENT configuration')).toBeInTheDocument()
     expect(screen.getByText('Simulation validation passed.')).toBeInTheDocument()
