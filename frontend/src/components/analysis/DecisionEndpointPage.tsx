@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { useParams } from 'react-router-dom'
 import { getAnalysis } from '../../api/analyses'
-import { createWorkflowDecision, getWorkflow, runSelectedDecision } from '../../api/workflow'
+import { createWorkflowDecision, getWorkflow, runSelectedDecision, workflowDecisionCreditContext } from '../../api/workflow'
+import { localCreditsEnabled } from '../../lib/creditProtocol'
 import { DecisionEndpoint } from '../decision/DecisionEndpoint'
 import { ApiState } from '../ui/ApiState'
 import { messageOf } from '../../lib/format'
@@ -22,15 +23,17 @@ export function DecisionEndpointPage() {
     enabled: Number.isInteger(id),
   })
   const isSeparate = analysis.data?.analysis.queue_setup.queue_structure === 'separate_queues'
+  const creditContext = localCreditsEnabled ? workflowDecisionCreditContext(workflow.data) : undefined
   const derive = useMutation({
     // Separate plans are decided by the selected-plan endpoint; the persisted
     // result is then read back through the workflow query.
     mutationFn: async () => {
       if (isSeparate) {
-        await runSelectedDecision(id)
+        if (creditContext === undefined) await runSelectedDecision(id)
+        else await runSelectedDecision(id, creditContext)
         return null
       }
-      return (await createWorkflowDecision(id)).decision
+      return (await (creditContext === undefined ? createWorkflowDecision(id) : createWorkflowDecision(id, creditContext))).decision
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['workflow', id] })

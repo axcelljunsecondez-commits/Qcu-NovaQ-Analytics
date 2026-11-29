@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from backend.api.analyses import _to_out as analysis_out
 from backend.api.analyses import own_analysis, reviewable_dataset
 from backend.api.analysis_schemas import QueueSetup, setup_status
+from backend.api.credit_gate import CreditRoute
 from backend.api.current_dataset import is_for_planning, resolve_current_dataset
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.evidence_status import (
@@ -113,7 +114,7 @@ from backend.queueing_engine.statistics.selected_load_uncertainty import (
 )
 from backend.queueing_engine.utilization import THRESHOLD_TOLERANCE
 
-router = APIRouter(prefix="/analyses", tags=["workflow"])
+router = APIRouter(prefix="/analyses", tags=["workflow"], route_class=CreditRoute)
 
 ENGINE_VERSION = "novaq-2026-09-unified-des-v1"
 # C-PD (OD-C4 (i)): written on every separate-lines Current DES job since per-date files run one day per date.
@@ -4123,6 +4124,8 @@ def create_selected_decision(
         validation_result=validation_result,
         failure_cap=float(failure_cap) if isinstance(failure_cap, (int, float)) else 0.0,
     )
+    if settings.local_credits and decision["missing_evidence"]:
+        return {"decision": decision, "persisted": False}
     selection = _latest_job(db, user, "workflow_selection", analysis.id)
     _require_selection_dataset_generation(selection, plan["dataset"])
     decision["evidence_ids"] = {
@@ -4169,7 +4172,8 @@ def create_decision(
         result = _derive_full_day_decision(analysis, scenario, evidence, full_day)
     else:
         result = {**_derive_decision(analysis, scenario, evidence), "basis": PERIOD_BASIS}
-    if scenario is None or dataset is None or (_shared_arrival_allowance(analysis) and result["missing_evidence"]):
+    requires_complete_evidence = settings.local_credits or bool(_shared_arrival_allowance(analysis))
+    if scenario is None or dataset is None or (requires_complete_evidence and result["missing_evidence"]):
         return {"decision": result, "persisted": False}
     _require_selection_dataset_generation(selection, dataset)
     job = _save_job(

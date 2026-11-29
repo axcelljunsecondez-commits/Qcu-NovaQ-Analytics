@@ -6,6 +6,7 @@ import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.api.credit_gate import CreditRoute
 from backend.api.deps import get_current_user, user_rate_limit
 from backend.queueing_engine.config import MC_DEFAULT_FAILURE_THRESHOLD, MC_DEFAULT_TRIALS, MC_FAILURE_RATE_CAP
 from backend.queueing_engine.simulation.simulation import (
@@ -18,6 +19,7 @@ from backend.queueing_engine.simulation.simulation import (
 router = APIRouter(
     prefix="/simulation",
     tags=["simulation"],
+    route_class=CreditRoute,
     dependencies=[Depends(user_rate_limit("compute"))],
 )
 

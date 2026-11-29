@@ -1,4 +1,6 @@
 import { http } from '../lib/http'
+import { creditAttemptSlot, findCreditAttempt, localCreditsEnabled } from '../lib/creditProtocol'
+import { queryClient } from '../lib/queryClient'
 import type {
   CurrentDayDetail,
   EvidenceReason,
@@ -134,6 +136,25 @@ export interface WorkflowEvidence {
   arrival_allowance_minutes?: number
 }
 
+export function workflowDecisionCreditContext(workflow: WorkflowEvidence | undefined, settings?: unknown): string | undefined {
+  if (!localCreditsEnabled || !workflow) return undefined
+  return JSON.stringify([
+    workflow.scenario?.id, workflow.selection?.id, workflow.des?.id,
+    workflow.full_day_run_id, workflow.arrival_allowance_minutes, settings,
+  ])
+}
+
+function decisionPath(analysisId: number, selected: boolean) {
+  return `/analyses/${analysisId}/workflow/decision${selected ? '/selected' : ''}`
+}
+
+export async function hasUnconfirmedDecision(analysisId: number, selected: boolean, creditContext?: string) {
+  if (creditContext === undefined) return false
+  const account = queryClient.getQueryData<{ id: number }>(['me'])
+  const slot = await creditAttemptSlot(account?.id, decisionPath(analysisId, selected), selected ? {} : undefined, creditContext)
+  return findCreditAttempt(slot) !== undefined
+}
+
 export async function getWorkflow(analysisId: number): Promise<WorkflowEvidence> {
   const { data } = await http.get<WorkflowEvidence>(`/analyses/${analysisId}/workflow`)
   return data
@@ -253,9 +274,12 @@ export async function runWorkflowValidationCurrent(
 
 export async function createWorkflowDecision(
   analysisId: number,
+  creditContext?: string,
 ): Promise<{ decision: WorkflowDecision; persisted: boolean }> {
   const { data } = await http.post<{ decision: WorkflowDecision; persisted: boolean }>(
-    `/analyses/${analysisId}/workflow/decision`,
+    decisionPath(analysisId, false),
+    undefined,
+    { creditContext },
   )
   return data
 }
@@ -317,12 +341,14 @@ export async function runSelectedValidation(
 
 export async function runSelectedDecision(
   analysisId: number,
+  creditContext?: string,
 ): Promise<{ decision: SelectedDecision; persisted: boolean; evidence: WorkflowJob<SelectedDecision> }> {
   const { data } = await http.post<{
     decision: SelectedDecision; persisted: boolean; evidence: WorkflowJob<SelectedDecision>
   }>(
-    `/analyses/${analysisId}/workflow/decision/selected`,
+    decisionPath(analysisId, true),
     {},
+    { creditContext },
   )
   return data
 }

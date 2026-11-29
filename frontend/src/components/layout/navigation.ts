@@ -3,10 +3,12 @@
 // at /results (U6), Queue simulation at /simulation/results (U7a), Reports at
 // /reports (B8, D33).
 
-export type NavIconName = 'analyses' | 'results' | 'reports' | 'simulation' | 'calculator'
+import { tokensUiEnabled } from '../../api/tokenPayments'
+
+export type NavIconName = 'analyses' | 'results' | 'reports' | 'simulation' | 'calculator' | 'tokens'
 
 export interface NavItem {
-  key: 'my_analyses' | 'analysis_results' | 'reports' | 'queue_simulation' | 'quick_calculator'
+  key: 'my_analyses' | 'analysis_results' | 'reports' | 'queue_simulation' | 'quick_calculator' | 'tokens'
   icon: NavIconName
   target: (lastAnalysisId: number | null) => string
   matches: (pathname: string) => boolean
@@ -46,6 +48,12 @@ const quickCalculator: NavItem = {
   target: () => '/tools/calculator',
   matches: (pathname) => pathname.startsWith('/tools/calculator'),
 }
+const tokens: NavItem = {
+  key: 'tokens',
+  icon: 'tokens',
+  target: () => '/tokens',
+  matches: (pathname) => pathname === '/tokens' || pathname === '/tokens/',
+}
 const myAnalyses: NavItem = {
   key: 'my_analyses',
   icon: 'analyses',
@@ -58,7 +66,7 @@ export const navGroups: NavGroup[] = [
   { key: 'workspace', items: [myAnalyses] },
   { key: 'insights', items: [analysisResults, reports] },
   { key: 'simulation', items: [queueSimulation] },
-  { key: 'tools', items: [quickCalculator] },
+  { key: 'tools', items: tokensUiEnabled ? [quickCalculator, tokens] : [quickCalculator] },
 ]
 
 export const settingsSections = ['account', 'preferences', 'appearance', 'files', 'users'] as const

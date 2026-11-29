@@ -142,6 +142,16 @@ export async function proxyApiRequest(request: Request, env: ApiProxyEnv): Promi
     const value = request.headers.get(name)
     if (value !== null) headers.set(name, value)
   }
+  if (request.method === 'POST' && path === '/billing/orders') {
+    const idempotency = request.headers.get('Idempotency-Key')
+    if (idempotency !== null) headers.set('Idempotency-Key', idempotency)
+  }
+  if (request.method === 'POST' && path === '/billing/webhooks/paymongo') {
+    const signature = request.headers.get('Paymongo-Signature')
+    if (signature !== null) headers.set('Paymongo-Signature', signature)
+    headers.delete('cookie')
+    headers.delete('x-csrf-token')
+  }
   await signAssertion(headers, secret, clientIp, request.method, path + incoming.search)
 
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD'

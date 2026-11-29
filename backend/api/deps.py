@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.api import auth
 from backend.api.settings import Settings
-from backend.db.models import User
+from backend.db.models import AnalysisProject, User
 from backend.db.session import get_db
 
 
@@ -18,8 +18,18 @@ def get_settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
+def own_analysis(db: Session, user: User, analysis_id: int) -> AnalysisProject:
+    analysis = db.get(AnalysisProject, analysis_id)
+    if analysis is None or analysis.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Analysis not found.")
+    return analysis
+
+
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     """Resolve the session cookie to an authenticated, active user (401 otherwise)."""
+    credit_user: User | None = getattr(request.state, "credit_user", None)
+    if credit_user is not None:
+        return credit_user
     settings: Settings = request.app.state.settings
     token = request.cookies.get(settings.session_cookie_name)
     user = auth.resolve_session_user(db, token)
@@ -44,6 +54,8 @@ def user_rate_limit(category: str) -> Callable[..., None]:
     """Rate-limit authenticated work across all sessions owned by one user."""
 
     def dependency(request: Request, user: User = Depends(get_current_user)) -> None:
+        if category == "compute" and getattr(request.state, "credit_compute_limited", False):
+            return
         settings: Settings = request.app.state.settings
         limit = getattr(settings, f"rate_limit_{category}")
         retry = request.app.state.rate_limiter.consume(

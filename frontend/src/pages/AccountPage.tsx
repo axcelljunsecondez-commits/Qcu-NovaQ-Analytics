@@ -7,6 +7,9 @@ import { changePassword, forgotPassword, linkGoogle } from '../api/auth'
 import { useAuth } from '../auth/useAuth'
 import { GoogleSignInButton } from '../auth/GoogleSignInButton'
 import { ApiState } from '../components/ui/ApiState'
+import { localCreditsEnabled } from '../api/credits'
+import { CreditPanel } from '../components/layout/CreditPanel'
+import { tokensUiEnabled } from '../api/tokenPayments'
 
 export function AccountPage() {
   const { t } = useTranslation()
@@ -59,6 +62,8 @@ export function AccountPage() {
   return (
     <div>
       <h1 lang="en" className="page-title">{headingText(t, 'account.title')}</h1>
+
+      {localCreditsEnabled && !tokensUiEnabled && <CreditPanel key={user.id} />}
 
       <div className="card">
         <div className="form-field">

@@ -16,6 +16,7 @@ const iconPaths: Record<NavIconName, string> = {
   reports: 'M7 3h7l5 5v13H7V3Zm7 0v5h5M10 13h6m-6 4h6',
   simulation: 'M3 4h7v7H3V4Zm11 9h7v7h-7v-7ZM10 7h4v6',
   calculator: 'M5 2h14v20H5V2Zm3 4h8v4H8V6Zm0 8h2m3 0h3m-8 4h2m3 0h3',
+  tokens: 'M5 5.5a7 3 0 1 0 14 0a7 3 0 1 0-14 0m0 0v12c0 1.7 3.1 3 7 3s7-1.3 7-3v-12M5 9.5c0 1.7 3.1 3 7 3s7-1.3 7-3M5 13.5c0 1.7 3.1 3 7 3s7-1.3 7-3',
 }
 
 function NavIcon({ name }: { name: NavIconName }) {
