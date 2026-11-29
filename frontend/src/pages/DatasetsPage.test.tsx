@@ -1,17 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { makeQueryClient, renderWithProviders } from '../test/test-utils'
 import { DatasetsPage } from './DatasetsPage'
 
 const listDatasetsMock = vi.fn()
 const uploadDatasetMock = vi.fn()
-const deleteDatasetMock = vi.fn()
+const deleteDatasetsMock = vi.fn()
 
 vi.mock('../api/datasets', () => ({
   listDatasets: (...args: unknown[]) => listDatasetsMock(...args),
   uploadDataset: (...args: unknown[]) => uploadDatasetMock(...args),
-  deleteDataset: (...args: unknown[]) => deleteDatasetMock(...args),
+  deleteDatasets: (...args: unknown[]) => deleteDatasetsMock(...args),
 }))
 
 vi.mock('../api/auth', () => ({
@@ -24,6 +24,8 @@ vi.mock('../api/auth', () => ({
 
 const dataset = {
   id: 1,
+  generation: 'a'.repeat(32),
+  can_delete: true,
   name: 'sample',
   source_filename: 'sample.csv',
   source_format: 'csv',
@@ -43,7 +45,7 @@ const invalidDataset = {
 beforeEach(() => {
   listDatasetsMock.mockReset()
   uploadDatasetMock.mockReset()
-  deleteDatasetMock.mockReset()
+  deleteDatasetsMock.mockReset()
   listDatasetsMock.mockResolvedValue({ datasets: [dataset] })
 })
 
@@ -96,19 +98,19 @@ describe('DatasetsPage', () => {
   })
 
   it('deletes a dataset and refetches the list', async () => {
-    deleteDatasetMock.mockResolvedValue({})
+    deleteDatasetsMock.mockResolvedValue({ deleted_ids: [1] })
     const user = userEvent.setup()
     renderWithProviders(<DatasetsPage />, { route: '/datasets' })
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await user.click(await screen.findByRole('checkbox', { name: 'Select sample.csv' }))
+    await user.click(screen.getByRole('button', { name: 'Delete selected' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete selected' }))
     await waitFor(() => {
-      expect(deleteDatasetMock).toHaveBeenCalledWith(1)
+      expect(deleteDatasetsMock).toHaveBeenCalledWith([{ id: 1, generation: dataset.generation }])
     })
   })
 
   it('drops every cached workflow result and marks current-dataset lookups stale after a delete', async () => {
-    // The deleted row may have been an analysis's current dataset; the response does not say which.
-    deleteDatasetMock.mockResolvedValue({})
+    deleteDatasetsMock.mockResolvedValue({ deleted_ids: [1] })
     const queryClient = makeQueryClient()
     queryClient.setQueryData(['workflow', 7], { des_current: { params: { dataset_id: 1 } } })
     queryClient.setQueryData(['workflow', 8], { des_current: { params: { dataset_id: 5 } } })
@@ -116,8 +118,9 @@ describe('DatasetsPage', () => {
     queryClient.setQueryData(['current', 7, 1], { dataset: { id: 1 } })
     const user = userEvent.setup()
     renderWithProviders(<DatasetsPage />, { route: '/datasets', queryClient })
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await user.click(await screen.findByRole('checkbox', { name: 'Select sample.csv' }))
+    await user.click(screen.getByRole('button', { name: 'Delete selected' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete selected' }))
     await waitFor(() => expect(queryClient.getQueryData(['workflow', 7])).toBeUndefined())
     expect(queryClient.getQueryData(['workflow', 8])).toBeUndefined()
     expect(queryClient.getQueryState(['current', 7])?.isInvalidated).toBe(true)
@@ -125,14 +128,15 @@ describe('DatasetsPage', () => {
   })
 
   it('drops the cached scenario statuses of every analysis after a delete', async () => {
-    deleteDatasetMock.mockResolvedValue({})
+    deleteDatasetsMock.mockResolvedValue({ deleted_ids: [1] })
     const queryClient = makeQueryClient()
     queryClient.setQueryData(['scenarios', 7], { scenarios: [{ id: 1, evidence_status: 'CURRENT' }] })
     queryClient.setQueryData(['scenarios', 8], { scenarios: [{ id: 2, evidence_status: 'CURRENT' }] })
     const user = userEvent.setup()
     renderWithProviders(<DatasetsPage />, { route: '/datasets', queryClient })
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    await user.click(await screen.findByRole('button', { name: 'Delete' }))
+    await user.click(await screen.findByRole('checkbox', { name: 'Select sample.csv' }))
+    await user.click(screen.getByRole('button', { name: 'Delete selected' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete selected' }))
     await waitFor(() => expect(queryClient.getQueryData(['scenarios', 7])).toBeUndefined())
     expect(queryClient.getQueryData(['scenarios', 8])).toBeUndefined()
   })

@@ -125,6 +125,8 @@ export interface DatasetOut {
   // B10: what the upload is for, and whether it is the analysis's current planning dataset.
   purpose?: DatasetPurpose
   is_current?: boolean | null
+  can_delete?: boolean
+  generation?: string
   // B11: first and last date the data covers (UTC dates); null = "Data period unavailable".
   data_dates?: DataDates | null
 }

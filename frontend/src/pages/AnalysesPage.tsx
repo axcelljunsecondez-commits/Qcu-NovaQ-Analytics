@@ -87,7 +87,11 @@ export function AnalysesPage() {
           <h1 lang="en" className="page-title">{headingText(t, 'analyses.title')}</h1>
           <p className="page-caption">{t('analyses.caption')}</p>
         </div>
-        <div className="tutorial-heading-actions"><TutorialWatch id="analysis-workflow" /><Link className="button-link btn-primary" to="/analyses/new">{t('analyses.new')}</Link></div>
+        <div className="tutorial-heading-actions">
+          <TutorialWatch id="analysis-workflow" />
+          <Link className="button-link btn-ghost" to="/settings/files">{t('datasets.manage_data')}</Link>
+          <Link className="button-link btn-primary" to="/analyses/new">{t('analyses.new')}</Link>
+        </div>
       </div>
       {archive.isError && <div role="alert" className="alert alert-error">{t('errors.server')}</div>}
       {all.length === 0 ? (

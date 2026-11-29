@@ -1,15 +1,27 @@
 import { headingText } from '../lib/headingText'
-import { useState, type ChangeEvent } from 'react'
+import { useRef, useState, type ChangeEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { listDatasets, uploadDataset, deleteDataset } from '../api/datasets'
+import { Link } from 'react-router-dom'
+import { listDatasets, uploadDataset, deleteDatasets } from '../api/datasets'
+import type { DatasetOut } from '../api/types'
 import { ApiState } from '../components/ui/ApiState'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
+import './manageData.css'
+
+const DELETE_BATCH_LIMIT = 100
+type DeletableDataset = DatasetOut & { generation: string }
 
 export function DatasetsPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [file, setFile] = useState<File | null>(null)
   const [notice, setNotice] = useState<{ ok: boolean; message: string } | null>(null)
+  const [selection, setSelection] = useState<Set<string>>(() => new Set())
+  const [confirming, setConfirming] = useState<DeletableDataset[]>([])
+  const [deleteNotice, setDeleteNotice] = useState<{ ok: boolean; message: string } | null>(null)
+  const deleteButton = useRef<HTMLButtonElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
 
   const datasetsQuery = useQuery({
     queryKey: ['datasets'],
@@ -41,16 +53,20 @@ export function DatasetsPage() {
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: number) => deleteDataset(id),
-    onSuccess: () => {
+    mutationFn: (targets: Parameters<typeof deleteDatasets>[0]) => deleteDatasets(targets),
+    onSuccess: async ({ deleted_ids }) => {
+      setSelection(new Set())
+      setDeleteNotice({ ok: true, message: t('datasets.delete_done', { count: deleted_ids.length }) })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['datasets'] }),
+        queryClient.invalidateQueries({ queryKey: ['current'] }),
+        queryClient.resetQueries({ queryKey: ['workflow'] }),
+        queryClient.resetQueries({ queryKey: ['scenarios'] }),
+      ])
+    },
+    onError: () => {
+      setDeleteNotice({ ok: false, message: t('datasets.delete_error') })
       void queryClient.invalidateQueries({ queryKey: ['datasets'] })
-      // Deleting an analysis's current dataset makes another one current. The response does not
-      // say which analysis the row belonged to, so every analysis's cached workflow evidence is
-      // dropped (reset, not invalidated, so it is never shown while refetching).
-      void queryClient.resetQueries({ queryKey: ['workflow'] })
-      void queryClient.invalidateQueries({ queryKey: ['current'] })
-      // Saved scenarios' evidence status (4d) follows the current dataset too.
-      void queryClient.resetQueries({ queryKey: ['scenarios'] })
     },
   })
 
@@ -65,17 +81,29 @@ export function DatasetsPage() {
     }
   }
 
-  function handleDelete(id: number) {
-    if (window.confirm(t('datasets.confirm_delete'))) {
-      deleteMutation.mutate(id)
-    }
+  const datasets = datasetsQuery.data?.datasets ?? []
+  const eligible = datasets.filter((dataset): dataset is DeletableDataset => dataset.can_delete === true && Boolean(dataset.generation))
+  const selected = eligible.filter((dataset) => selection.has(dataset.generation))
+  const selectedGenerations = new Set(selected.map((dataset) => dataset.generation))
+  const eligibleIds = new Set(eligible.map((dataset) => dataset.id))
+  const selectAllCount = Math.min(eligible.length, DELETE_BATCH_LIMIT)
+  const allSelected = selectAllCount > 0 && selected.length === selectAllCount
+  const disabled = deleteMutation.isPending
+
+  function toggleFile(generation: string, checked: boolean) {
+    const next = new Set(selectedGenerations)
+    if (checked) next.add(generation)
+    else next.delete(generation)
+    setSelection(next)
+    setDeleteNotice(null)
   }
 
-  const datasets = datasetsQuery.data?.datasets ?? []
-
   return (
-    <div>
-      <h1 lang="en" className="page-title">{headingText(t, 'datasets.title')}</h1>
+    <div className="manage-data-page">
+      <div className="page-heading-row">
+        <h1 ref={heading} tabIndex={-1} lang="en" className="page-title">{headingText(t, 'datasets.manage_data')}</h1>
+        <Link className="button-link btn-ghost" to="/analyses">{t('datasets.back_to_analyses')}</Link>
+      </div>
       <p className="page-caption">{t('datasets.upload_hint')}</p>
 
       <div className="card">
@@ -105,30 +133,59 @@ export function DatasetsPage() {
 
       {datasetsQuery.isLoading && <ApiState.Loading />}
       {datasetsQuery.isError && <ApiState.ErrorState error={datasetsQuery.error} />}
-      {deleteMutation.isError && <div role="alert" className="alert alert-error">{t('errors.server')}</div>}
+      {deleteNotice && <div role={deleteNotice.ok ? 'status' : 'alert'} className={`alert ${deleteNotice.ok ? 'alert-ok' : 'alert-error'}`}>{deleteNotice.message}</div>}
 
       {datasetsQuery.isSuccess &&
         (datasets.length === 0 ? (
           <ApiState.Empty message={t('datasets.empty')} />
         ) : (
           <div className="card">
+            <div className="form-row manage-data-toolbar">
+              <div>
+                <h2 className="card-title">{t('datasets.title')}</h2>
+                <p className="form-hint">{t('datasets.protected_help')}</p>
+              </div>
+              <div className="form-row">
+                <span role="status">{t('datasets.selection_count', { count: selected.length })}</span>
+                <button ref={deleteButton} type="button" className="btn-danger" disabled={disabled || selected.length === 0}
+                  onClick={() => setConfirming(selected)}>{t('datasets.delete_selected')}</button>
+              </div>
+            </div>
             <div className="table-scroll" role="region" aria-label={t('datasets.table_caption')} tabIndex={0}>
             <table>
               <caption className="sr-only">{t('datasets.table_caption')}</caption>
               <thead>
                 <tr>
+                  <th scope="col">
+                    <input type="checkbox" className="manage-data-select"
+                      aria-label={t(eligible.length > DELETE_BATCH_LIMIT ? 'datasets.select_up_to' : 'datasets.select_all_available', { count: DELETE_BATCH_LIMIT })}
+                      checked={allSelected}
+                      ref={(input) => { if (input) input.indeterminate = selected.length > 0 && !allSelected }}
+                      disabled={disabled || eligible.length === 0}
+                      onChange={(event) => {
+                        setSelection(new Set(event.target.checked ? eligible.slice(0, DELETE_BATCH_LIMIT).map((dataset) => dataset.generation) : []))
+                        setDeleteNotice(null)
+                      }} />
+                  </th>
                   <th scope="col">{t('datasets.title')}</th>
                   <th scope="col">{t('datasets.file')}</th>
                   <th scope="col">{t('datasets.rows')}</th>
                   <th scope="col">{t('dashboard.last_upload')}</th>
                   <th scope="col">{t('datasets.status')}</th>
                   <th scope="col">{t('datasets.purpose')}</th>
-                  <th scope="col"><span className="sr-only">{t('common.actions')}</span></th>
+                  <th scope="col">{t('datasets.file_protection')}</th>
                 </tr>
               </thead>
               <tbody>
                 {datasets.map((d) => (
                   <tr key={d.id}>
+                    <td>
+                      <input type="checkbox" className="manage-data-select"
+                        aria-label={t('datasets.select_file', { name: d.source_filename })}
+                        checked={Boolean(d.generation && selectedGenerations.has(d.generation))}
+                        disabled={disabled || !eligibleIds.has(d.id) || (!selection.has(d.generation ?? '') && allSelected)}
+                        onChange={(event) => { if (d.generation) toggleFile(d.generation, event.target.checked) }} />
+                    </td>
                     <th scope="row">{d.name}</th>
                     <td>{d.source_filename}</td>
                     <td>{d.row_count}</td>
@@ -140,9 +197,7 @@ export function DatasetsPage() {
                     </td>
                     <td>{t(d.purpose === 'review' ? 'datasets.purpose_review' : d.is_current ? 'datasets.purpose_planning_current' : 'datasets.purpose_planning')}</td>
                     <td>
-                      <button type="button" className="btn-danger" onClick={() => handleDelete(d.id)}>
-                        {t('datasets.delete')}
-                      </button>
+                      {t(eligibleIds.has(d.id) ? 'datasets.available_to_delete' : 'datasets.kept_for_analysis')}
                     </td>
                   </tr>
                 ))}
@@ -151,6 +206,17 @@ export function DatasetsPage() {
             </div>
           </div>
         ))}
+      {confirming.length > 0 && (
+        <ConfirmDialog title={t('datasets.delete_files_title', { count: confirming.length })}
+          message={t('datasets.delete_files_message', { names: confirming.map((dataset) => dataset.source_filename).join(', ') })}
+          cancelLabel={t('common.cancel')} confirmLabel={t('datasets.delete_selected')}
+          onCancel={() => { setConfirming([]); deleteButton.current?.focus() }}
+          onConfirm={() => {
+            setConfirming([])
+            heading.current?.focus()
+            deleteMutation.mutate(confirming.map(({ id, generation }) => ({ id, generation })))
+          }} />
+      )}
     </div>
   )
 }

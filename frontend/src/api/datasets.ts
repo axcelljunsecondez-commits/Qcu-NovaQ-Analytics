@@ -30,3 +30,8 @@ export const deleteDataset = async (id: number): Promise<unknown> => {
   const res = await http.delete(`/datasets/${id}`)
   return res.data
 }
+
+export const deleteDatasets = async (datasets: { id: number; generation: string }[]): Promise<{ deleted_ids: number[] }> => {
+  const res = await http.post<{ deleted_ids: number[] }>('/datasets/bulk-delete', { datasets })
+  return res.data
+}

@@ -1,0 +1,52 @@
+.manage-data-toolbar {
+  justify-content: space-between;
+  margin-bottom: var(--space-md);
+}
+
+.manage-data-select {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  margin: 0;
+  width: 1.6rem;
+  height: 1.6rem;
+  vertical-align: middle;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  color: var(--color-action-link);
+  cursor: pointer;
+}
+
+.manage-data-select:checked,
+.manage-data-select:indeterminate {
+  color: var(--color-action-primary-fg);
+  background: var(--color-action-primary-bg);
+  border-color: var(--color-action-primary-bg);
+}
+
+.manage-data-select:checked::before {
+  content: '';
+  width: .55rem;
+  height: .3rem;
+  border: solid currentColor;
+  border-width: 0 0 .12rem .12rem;
+  transform: rotate(-45deg);
+}
+
+.manage-data-select:indeterminate::before {
+  content: '';
+  width: .6rem;
+  height: .12rem;
+  background: currentColor;
+}
+
+.manage-data-select:disabled {
+  cursor: default;
+  opacity: .55;
+}
+
+.manage-data-page .confirm-dialog p {
+  overflow-wrap: anywhere;
+  max-height: min(45vh, 20rem);
+  overflow-y: auto;
+}
