@@ -73,7 +73,7 @@ describe('Settings (spec §7.10)', () => {
   it('shows the existing uploaded-files management under Uploaded files', async () => {
     meMock.mockResolvedValue(account(true))
     renderSettings('/settings/files')
-    expect(await screen.findByRole('heading', { level: 1, name: 'Datasets' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Manage Data' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Uploaded files' })).toHaveAttribute('aria-current', 'page')
   })
 
