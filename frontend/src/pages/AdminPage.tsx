@@ -8,6 +8,7 @@ import { ApiState } from '../components/ui/ApiState'
 import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { Pagination } from '../components/ui/Pagination'
 import { formatTrashDeadline } from '../lib/format'
+import { useContentEntrance } from '../lib/useContentEntrance'
 
 const usersPerPage = 5
 
@@ -129,6 +130,7 @@ export function AdminPage() {
   const [search, setSearch] = useState({ value: '', exact: false })
   const [blockedOnly, setBlockedOnly] = useState(false)
   const [page, setPage] = useState(0)
+  const [pageChanges, setPageChanges] = useState(0)
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
   const [suggestionIndex, setSuggestionIndex] = useState(-1)
   const statusFilter = useRef<HTMLSelectElement>(null)
@@ -203,12 +205,23 @@ export function AdminPage() {
   })
   const pageCount = Math.ceil(matchingUsers.length / usersPerPage)
   const currentPage = Math.min(page, Math.max(0, pageCount - 1))
+  const tableBody = useContentEntrance<HTMLTableSectionElement>(String(pageChanges), undefined, {
+    animateInitial: false,
+    contentKey: JSON.stringify([currentPage, search.value, search.exact, blockedOnly]),
+    fadeOnly: true,
+  })
   // A refetch can remove the last page of blocked accounts after an unblock.
   if (currentPage !== page) setPage(currentPage)
   const visibleUsers = matchingUsers.slice(currentPage * usersPerPage, (currentPage + 1) * usersPerPage)
   const suggestions = query ? matchingUsers.slice(0, usersPerPage) : []
   const expanded = suggestionsOpen && suggestions.length > 0
   const activeSuggestion = expanded ? suggestions[suggestionIndex] : undefined
+
+  function changePage(nextPage: number) {
+    if (nextPage === currentPage) return
+    setPage(nextPage)
+    setPageChanges((count) => count + 1)
+  }
 
   function changeSearch(value: string, exact = false) {
     setSearch({ value, exact })
@@ -340,7 +353,7 @@ export function AdminPage() {
                   <th scope="col"><span className="sr-only">{t('common.actions')}</span></th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody ref={tableBody}>
                 {visibleUsers.map((u) => (
                   <tr key={u.id}>
                     <th scope="row">{u.email}</th>
@@ -367,7 +380,7 @@ export function AdminPage() {
             </table>
             </div>
             )}
-            <Pagination page={currentPage} pageCount={pageCount} onPageChange={setPage} numbered />
+            <Pagination page={currentPage} pageCount={pageCount} onPageChange={changePage} numbered />
           </div>
         ))}
       <AdminTrash />

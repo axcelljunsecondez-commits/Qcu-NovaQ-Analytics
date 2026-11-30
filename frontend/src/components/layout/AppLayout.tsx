@@ -11,7 +11,7 @@ export const SIDEBAR_KEY = 'novaq_sidebar'
 export function AppLayout() {
   const { t } = useTranslation()
   const mainRef = useRef<HTMLElement>(null)
-  const contentRef = usePageContent<HTMLDivElement>(mainRef)
+  const contentRef = usePageContent<HTMLDivElement>(mainRef, { gentleWorkflow: true })
   const [collapsed, setCollapsed] = useState(() => readStorage(SIDEBAR_KEY) === 'hidden')
 
   function toggleCollapsed() {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, act, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Route, Routes, useNavigate } from 'react-router-dom'
+import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { renderWithProviders } from '../../test/test-utils'
 import { AppLayout, SIDEBAR_KEY } from './AppLayout'
 
@@ -151,5 +151,97 @@ describe('pathname-only page context', () => {
     expect(main.scrollTop).toBe(0)
     expect(document.documentElement.scrollTop).toBe(0)
     expect(main).toHaveFocus()
+  })
+})
+
+describe('core workflow motion', () => {
+  const originalAnimate = HTMLElement.prototype.animate
+  const animate = vi.fn()
+  const cancel = vi.fn()
+  let reduced = false
+  const listeners = new Set<(event: MediaQueryListEvent) => void>()
+
+  beforeEach(() => {
+    reduced = false
+    listeners.clear()
+    cancel.mockReset()
+    animate.mockReset().mockReturnValue({ cancel })
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate })
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      get matches() { return reduced },
+      addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => listeners.delete(listener),
+    })))
+  })
+
+  afterEach(() => {
+    if (originalAnimate) Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: originalAnimate })
+    else Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+    vi.unstubAllGlobals()
+  })
+
+  function WorkflowProbe() {
+    const navigate = useNavigate()
+    return <>
+      <input aria-label="Workflow input" defaultValue="kept" />
+      <button type="button" onClick={() => navigate('/analyses/12/plans')}>Plans</button>
+      <button type="button" onClick={() => navigate('/simulation/results?analysis=12')}>Simulation</button>
+      <button type="button" onClick={() => navigate('/simulation/replay?analysis=12&t=20')}>Replay</button>
+      <button type="button" onClick={() => navigate('?analysis=12&t=30')}>Replay time</button>
+      <button type="button" onClick={() => navigate('/analyses/12/reports')}>Reports link</button>
+      <button type="button" onClick={() => navigate('/results?analysis=13')}>Different analysis</button>
+      <button type="button" onClick={() => navigate('/settings/account')}>Settings page</button>
+    </>
+  }
+
+  function renderWorkflow() {
+    return renderWithProviders(
+      <Routes><Route element={<AppLayout />}>
+        <Route path="/analyses/12/reports" element={<Navigate to="/reports?analysis=12" replace />} />
+        <Route path="*" element={<WorkflowProbe />} />
+      </Route></Routes>,
+      { route: '/analyses/12/data' },
+    )
+  }
+
+  it('fades between existing steps for one analysis, including the Reports redirect', async () => {
+    const user = userEvent.setup()
+    renderWorkflow()
+    const input = screen.getByRole('textbox', { name: 'Workflow input' })
+    expect(animate).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Plans' }))
+    expect(animate).toHaveBeenCalledExactlyOnceWith([{ opacity: 0.9 }, { opacity: 1 }], {
+      duration: 400, easing: 'cubic-bezier(.16,1,.3,1)',
+    })
+    expect(screen.getByRole('textbox', { name: 'Workflow input' })).toBe(input)
+    expect(screen.getByRole('main')).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Simulation' }))
+    expect(animate).toHaveBeenCalledTimes(2)
+    await user.click(screen.getByRole('button', { name: 'Replay' }))
+    await user.click(screen.getByRole('button', { name: 'Replay time' }))
+    expect(animate).toHaveBeenCalledTimes(2)
+    await user.click(screen.getByRole('button', { name: 'Reports link' }))
+    expect(animate).toHaveBeenCalledTimes(3)
+    expect(animate.mock.calls[2][0]).toEqual([{ opacity: 0.9 }, { opacity: 1 }])
+    await user.click(screen.getByRole('button', { name: 'Different analysis' }))
+    expect(animate).toHaveBeenCalledTimes(3)
+    await user.click(screen.getByRole('button', { name: 'Settings page' }))
+    expect(animate.mock.calls[3][0][0]).toEqual({ opacity: 0, transform: 'translateY(6px)' })
+  })
+
+  it('skips reduced motion and cancels a running fade when reduced motion is enabled', async () => {
+    const user = userEvent.setup()
+    reduced = true
+    renderWorkflow()
+    await user.click(screen.getByRole('button', { name: 'Plans' }))
+    expect(animate).not.toHaveBeenCalled()
+    reduced = false
+    await user.click(screen.getByRole('button', { name: 'Simulation' }))
+    expect(animate).toHaveBeenCalledTimes(1)
+    act(() => {
+      reduced = true
+      listeners.forEach((listener) => listener({ matches: true } as MediaQueryListEvent))
+    })
+    expect(cancel).toHaveBeenCalledTimes(1)
   })
 })
