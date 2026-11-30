@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router-dom'
@@ -57,6 +57,21 @@ const pagedUsers = [
     active: index % 2 === 0,
   })),
 ]
+
+const originalAnimate = HTMLElement.prototype.animate
+
+function mockTableAnimation() {
+  const cancel = vi.fn()
+  const animate = vi.fn().mockReturnValue({ cancel })
+  Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate })
+  return { animate, cancel }
+}
+
+afterEach(() => {
+  if (originalAnimate) Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: originalAnimate })
+  else Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+  vi.unstubAllGlobals()
+})
 
 beforeEach(() => {
   vi.restoreAllMocks()
@@ -174,6 +189,55 @@ describe('AdminPage', () => {
     expect(screen.getByText('Page 2 of 3')).toBeVisible()
   })
 
+  it('fades only the existing table body when an admin explicitly changes pages', async () => {
+    const user = userEvent.setup()
+    const { animate, cancel } = mockTableAnimation()
+    meMock.mockResolvedValue({ user: users.users[0] })
+    listUsersMock.mockResolvedValue({ users: pagedUsers })
+    renderAdmin()
+
+    const table = await screen.findByRole('table')
+    const body = table.querySelector('tbody')
+    const next = screen.getByRole('button', { name: 'Next' })
+    expect(body).not.toBeNull()
+    expect(animate).not.toHaveBeenCalled()
+
+    await user.click(next)
+    expect(animate).toHaveBeenCalledExactlyOnceWith([{ opacity: 0.9 }, { opacity: 1 }], {
+      duration: 400, easing: 'cubic-bezier(.16,1,.3,1)',
+    })
+    expect(animate.mock.contexts[0]).toBe(body)
+    expect(screen.getByRole('table').querySelector('tbody')).toBe(body)
+    expect(next).toHaveFocus()
+
+    await user.click(screen.getByRole('button', { name: 'Page 2' }))
+    expect(animate).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: 'Page 3' }))
+    await user.click(screen.getByRole('button', { name: 'Previous' }))
+    expect(animate).toHaveBeenCalledTimes(3)
+
+    const search = screen.getByRole('combobox', { name: 'Search by email' })
+    await user.type(search, 'member')
+    expect(screen.getByRole('button', { name: 'Page 1' })).toHaveAttribute('aria-current', 'page')
+    expect(animate).toHaveBeenCalledTimes(3)
+
+    await user.click(next)
+    await user.click(screen.getByRole('button', { name: 'Previous' }))
+    expect(animate).toHaveBeenCalledTimes(5)
+    const cancelled = cancel.mock.calls.length
+    await user.type(search, '1')
+    expect(animate).toHaveBeenCalledTimes(5)
+    expect(cancel).toHaveBeenCalledTimes(cancelled + 1)
+
+    await user.clear(search)
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'blocked')
+    expect(animate).toHaveBeenCalledTimes(5)
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })))
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByText('Page 2 of 2')).toBeVisible()
+    expect(animate).toHaveBeenCalledTimes(5)
+  })
+
   it('finds matching emails from the first character and selects a suggestion with the keyboard', async () => {
     const user = userEvent.setup()
     meMock.mockResolvedValue({ user: users.users[0] })
@@ -199,6 +263,7 @@ describe('AdminPage', () => {
 
   it('limits suggestions to blocked accounts and handles a last page disappearing after unblock', async () => {
     const user = userEvent.setup()
+    const { animate } = mockTableAnimation()
     meMock.mockResolvedValue({ user: users.users[0] })
     listUsersMock.mockResolvedValue({ users: pagedUsers })
     vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -217,12 +282,14 @@ describe('AdminPage', () => {
 
     await user.clear(search)
     await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(animate).toHaveBeenCalledTimes(1)
     const table = within(screen.getByRole('table'))
     expect(table.getAllByRole('rowheader')).toHaveLength(1)
     expect(table.getByRole('rowheader', { name: 'member12@example.com' })).toBeVisible()
     listUsersMock.mockResolvedValue({ users: pagedUsers.map((account) => account.id === 13 ? { ...account, active: true } : account) })
     await user.click(table.getByRole('button', { name: 'Unblock account' }))
     await waitFor(() => expect(table.getAllByRole('rowheader')).toHaveLength(5))
+    expect(animate).toHaveBeenCalledTimes(1)
     expect(status).toHaveFocus()
     expect(table.queryByRole('rowheader', { name: 'member12@example.com' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
