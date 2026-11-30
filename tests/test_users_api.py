@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
-from backend.db.models import SessionRecord
+from backend.api import auth
+from backend.db.models import SessionRecord, User
 from tests.helpers import (
     SESSION_COOKIE,
     clear_cookies,
@@ -74,15 +77,15 @@ def test_created_user_can_login(db_engine, client):
     assert login(client, "new@example.com", "s3cret88") == 200
 
 
-def test_admin_can_create_admin(db_engine, client):
+def test_owner_cannot_create_another_admin(db_engine, client):
     admin_client(db_engine, client)
     response = client.post(
         "/admin/users",
         headers=csrf_header(client),
         json={"email": "second@example.com", "password": "s3cret88", "role": "admin"},
     )
-    assert response.status_code == 201
-    assert response.json()["user"]["role"] == "admin"
+    assert response.status_code == 403
+    assert all(user["email"] != "second@example.com" for user in client.get("/admin/users").json()["users"])
 
 
 def test_duplicate_email_409(db_engine, client):
@@ -107,13 +110,15 @@ def test_invalid_role_422(db_engine, client):
 
 
 def test_admin_lists_users(db_engine, client):
-    admin_client(db_engine, client)
+    signup = client.post("/auth/register", json={"email": "registered@example.com", "password": "passphrase123!"})
+    assert signup.status_code == 200, signup.text
     create_user(db_engine, "a@example.com", "pw")
     create_user(db_engine, "b@example.com", "pw")
+    admin_client(db_engine, client)
     response = client.get("/admin/users")
     assert response.status_code == 200
     emails = {u["email"] for u in response.json()["users"]}
-    assert {"root@example.com", "a@example.com", "b@example.com"} <= emails
+    assert {"root@example.com", "a@example.com", "b@example.com", "registered@example.com"} <= emails
 
 
 def test_admin_gets_user(db_engine, client):
@@ -136,6 +141,7 @@ def test_admin_deactivates_user_revoking_sessions(db_engine, client, session_fac
     clear_cookies(client)
     assert login(client, "victim@example.com", "vpw") == 200
     assert client.get("/auth/me").status_code == 200
+    prior_token = client.cookies.get(SESSION_COOKIE)
 
     clear_cookies(client)
     assert login(client, "root@example.com", "rootpw") == 200
@@ -155,9 +161,18 @@ def test_admin_deactivates_user_revoking_sessions(db_engine, client, session_fac
 
     clear_cookies(client)
     assert login(client, "victim@example.com", "vpw") == 401
+    login(client, "root@example.com", "rootpw")
+    assert client.patch(
+        f"/admin/users/{target.id}", headers=csrf_header(client), json={"active": True},
+    ).status_code == 200
+    clear_cookies(client)
+    client.cookies.set(SESSION_COOKIE, prior_token)
+    assert client.get("/auth/me").status_code == 401
+    clear_cookies(client)
+    assert login(client, "victim@example.com", "vpw") == 200
 
 
-def test_admin_changes_role(db_engine, client):
+def test_owner_cannot_promote_another_account(db_engine, client):
     admin_client(db_engine, client)
     target = create_user(db_engine, "promo@example.com", "pw")
     response = client.patch(
@@ -165,8 +180,37 @@ def test_admin_changes_role(db_engine, client):
         headers=csrf_header(client),
         json={"role": "admin"},
     )
-    assert response.status_code == 200
-    assert response.json()["user"]["role"] == "admin"
+    assert response.status_code == 403
+    assert client.get(f"/admin/users/{target.id}").json()["user"]["role"] == "analyst"
+
+
+@pytest.mark.parametrize("patch", [{"role": "analyst"}, {"active": False}])
+def test_owner_cannot_lock_out_owner_account(db_engine, client, patch):
+    admin_client(db_engine, client)
+    owner_id = client.get("/auth/me").json()["user"]["id"]
+    assert client.patch(f"/admin/users/{owner_id}", headers=csrf_header(client), json=patch).status_code == 403
+    assert client.get("/admin/users").status_code == 200
+
+
+def test_database_enforces_one_admin(db_engine, session_factory):
+    create_user(db_engine, "root@example.com", "rootpw", role="admin")
+    with session_factory() as db:
+        db.add(User(email="next@example.com", email_normalized="next@example.com", role="admin"))
+        with pytest.raises(IntegrityError):
+            db.commit()
+
+
+def test_session_issuance_rechecks_account_access(db_engine, client, session_factory):
+    admin_client(db_engine, client)
+    target = create_user(db_engine, "late-login@example.com", "password123!")
+    with session_factory() as pending_login:
+        user = pending_login.get(User, target.id)
+        assert user is not None and user.active
+        assert client.patch(
+            f"/admin/users/{target.id}", headers=csrf_header(client), json={"active": False},
+        ).status_code == 200
+        with pytest.raises(auth.AuthApiError, match="This account is inactive"):
+            auth.create_session(pending_login, user.id, 1)
 
 
 def test_admin_patch_missing_user_404(db_engine, client):

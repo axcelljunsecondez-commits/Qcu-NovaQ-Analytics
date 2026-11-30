@@ -57,6 +57,8 @@ def create_user(
     db: Session = Depends(get_db),
     _admin: User = Depends(require_role("admin")),
 ) -> dict:
+    if payload.role != "analyst":
+        raise HTTPException(status_code=403, detail="Only the owner account can be an administrator.")
     normalized = auth.normalize_email(str(payload.email))
     existing = db.execute(
         select(User).where(User.email_normalized == normalized)
@@ -68,7 +70,7 @@ def create_user(
         email_normalized=normalized,
         email_verified_at=datetime.now(timezone.utc),
         password_hash=auth.hash_password(payload.password),
-        role=payload.role,
+        role="analyst",
         active=True,
     )
     db.add(user)
@@ -113,12 +115,12 @@ def patch_user(
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found.")
-    if payload.role is not None:
-        user.role = payload.role
-    if payload.active is not None:
+    if user.role == "admin" or payload.role == "admin":
+        raise HTTPException(status_code=403, detail="The owner account and administrator role are protected.")
+    if payload.active is not None and payload.active != user.active:
         user.active = payload.active
-        if not user.active:
-            auth.revoke_all_sessions(db, user.id)
+        # Clear existing sessions on either access change so unblocking requires a fresh sign-in.
+        auth.revoke_all_sessions(db, user.id)
     db.commit()
     db.refresh(user)
     request.app.state.logger.info(

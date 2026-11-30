@@ -532,10 +532,14 @@ describe('break order filters and paging (Phase D)', () => {
     mocks.preview.mockResolvedValue(withMoves(ordinalMoves(7)))
     render()
     const user = await run(true)
+    // The step transition moves focus on the next animation frame.
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Review' })).toHaveFocus())
     screen.getByRole('button', { name: 'Next' }).focus()
     await user.keyboard('{Enter}')
-    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Previous' })).toHaveFocus()
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Previous' })).toHaveFocus()
+    })
     screen.getByRole('button', { name: '3rd break' }).focus()
     await user.keyboard(' ')
     expect(screen.getByRole('button', { name: '3rd break' })).toHaveAttribute('aria-pressed', 'true')

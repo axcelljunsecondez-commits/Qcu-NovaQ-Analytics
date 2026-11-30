@@ -14,6 +14,10 @@ vi.mock('../api/datasets', () => ({
   deleteDatasets: (...args: unknown[]) => deleteDatasetsMock(...args),
 }))
 
+vi.mock('../api/analyses', () => ({
+  listAnalysisFiles: vi.fn(async () => ({ analyses: [] })),
+}))
+
 vi.mock('../api/auth', () => ({
   me: vi.fn(async () => ({
     user: { id: 1, email: 'a@b.c', role: 'admin', active: true, created_at: '2026-01-01T00:00:00Z' },
@@ -102,8 +106,8 @@ describe('DatasetsPage', () => {
     const user = userEvent.setup()
     renderWithProviders(<DatasetsPage />, { route: '/datasets' })
     await user.click(await screen.findByRole('checkbox', { name: 'Select sample.csv' }))
-    await user.click(screen.getByRole('button', { name: 'Delete selected' }))
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete selected' }))
+    await user.click(screen.getByRole('button', { name: 'Move selected to Trash' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Move to Trash' }))
     await waitFor(() => {
       expect(deleteDatasetsMock).toHaveBeenCalledWith([{ id: 1, generation: dataset.generation }])
     })
@@ -119,8 +123,8 @@ describe('DatasetsPage', () => {
     const user = userEvent.setup()
     renderWithProviders(<DatasetsPage />, { route: '/datasets', queryClient })
     await user.click(await screen.findByRole('checkbox', { name: 'Select sample.csv' }))
-    await user.click(screen.getByRole('button', { name: 'Delete selected' }))
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete selected' }))
+    await user.click(screen.getByRole('button', { name: 'Move selected to Trash' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Move to Trash' }))
     await waitFor(() => expect(queryClient.getQueryData(['workflow', 7])).toBeUndefined())
     expect(queryClient.getQueryData(['workflow', 8])).toBeUndefined()
     expect(queryClient.getQueryState(['current', 7])?.isInvalidated).toBe(true)
@@ -135,8 +139,8 @@ describe('DatasetsPage', () => {
     const user = userEvent.setup()
     renderWithProviders(<DatasetsPage />, { route: '/datasets', queryClient })
     await user.click(await screen.findByRole('checkbox', { name: 'Select sample.csv' }))
-    await user.click(screen.getByRole('button', { name: 'Delete selected' }))
-    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete selected' }))
+    await user.click(screen.getByRole('button', { name: 'Move selected to Trash' }))
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Move to Trash' }))
     await waitFor(() => expect(queryClient.getQueryData(['scenarios', 7])).toBeUndefined())
     expect(queryClient.getQueryData(['scenarios', 8])).toBeUndefined()
   })

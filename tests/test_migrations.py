@@ -9,6 +9,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.orm import Session
 
 import backend.db.seed as seed_module
 from backend.db.models import User
@@ -57,6 +58,26 @@ def test_upgrade_head_is_idempotent(migrated_sqlite):
     engine = create_engine(f"sqlite:///{migrated_sqlite.as_posix()}")
     tables = set(inspect(engine).get_table_names())
     assert set(EXPECTED_TABLES) <= tables
+
+
+def test_single_admin_migration_refuses_to_choose_between_existing_admins(tmp_path, monkeypatch):
+    db_url = f"sqlite:///{(tmp_path / 'admin-ownership.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    cfg = Config(str(REPO_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+    command.upgrade(cfg, "0009_analysis_generation")
+    engine = create_engine(db_url)
+    try:
+        with Session(engine) as db:
+            for email in ("first@example.com", "second@example.com"):
+                db.add(User(email=email, email_normalized=email, role="admin"))
+            db.commit()
+        with pytest.raises(RuntimeError, match="Multiple admin accounts exist"):
+            command.upgrade(cfg, "head")
+        with Session(engine) as db:
+            assert db.scalars(select(User.role).order_by(User.id)).all() == ["admin", "admin"]
+    finally:
+        engine.dispose()
 
 
 def test_upgrade_backfills_legacy_rows_per_user(tmp_path):

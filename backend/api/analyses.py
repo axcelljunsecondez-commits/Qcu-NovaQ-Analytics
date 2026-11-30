@@ -10,10 +10,11 @@ from typing import Literal
 import pandas as pd
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from backend.api.analysis_schemas import STORED_SETUP, QueueSetup, setup_status, unknown_queue_setup
+from backend.api.analysis_writes import lock_analysis_write, lock_existing_analysis
 from backend.api.current_dataset import PLANNING, REVIEW, is_successfully_processed, resolve_current_dataset
 from backend.api.datasets import _to_out as dataset_out
 from backend.api.datasets import current_dataset_ids
@@ -21,6 +22,7 @@ from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.scenarios import scenario_out
 from backend.api.settings import Settings
 from backend.api.shared_aggregate_upload import router as shared_aggregate_upload_router
+from backend.api.trash import new_receipt, verify_analysis_graph
 from backend.data import uploads
 from backend.data.analysis_ingestion import AnalysisIngestionError, normalize_analysis_input
 from backend.data.setup_derivation import SetupExportError, derive_setup, setup_diff, setup_workbook
@@ -53,6 +55,8 @@ class AnalysisPatch(BaseModel):
 
 class AnalysisOut(BaseModel):
     id: int
+    generation: str
+    trash_version: int
     name: str
     service_type: str | None
     location_label: str | None
@@ -67,6 +71,8 @@ def _to_out(analysis: AnalysisProject) -> dict:
     # A stored Setup is read back without the new-input break checks.
     return AnalysisOut.model_validate({
         "id": analysis.id,
+        "generation": analysis.generation,
+        "trash_version": analysis.trash_version,
         "name": analysis.name,
         "service_type": analysis.service_type,
         "location_label": analysis.location_label,
@@ -83,6 +89,11 @@ def own_analysis(db: Session, user: User, analysis_id: int) -> AnalysisProject:
     if analysis is None or analysis.user_id != user.id:
         raise HTTPException(status_code=404, detail="Analysis not found.")
     return analysis
+
+
+class AnalysisDelete(BaseModel):
+    generation: str = Field(pattern=r"^[0-9a-f]{32}$")
+    trash_version: int = Field(default=0, ge=0)
 
 
 @router.get("")
@@ -135,6 +146,7 @@ def patch_analysis(
     user: User = Depends(get_current_user),
 ) -> dict:
     analysis = own_analysis(db, user, analysis_id)
+    lock_existing_analysis(db, analysis, user.id)
     supplied = payload.model_fields_set
     if "name" in supplied:
         analysis.name = payload.name.strip()  # type: ignore[union-attr]
@@ -158,11 +170,37 @@ def archive_analysis(
     user: User = Depends(get_current_user),
 ) -> dict:
     analysis = own_analysis(db, user, analysis_id)
+    lock_existing_analysis(db, analysis, user.id)
     analysis.archived_at = datetime.now(timezone.utc)
     analysis.updated_at = analysis.archived_at
     db.commit()
     db.refresh(analysis)
     return {"analysis": _to_out(analysis)}
+
+
+@router.delete("/{analysis_id}", status_code=204)
+def delete_analysis(
+    analysis_id: int,
+    payload: AnalysisDelete,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    lock_analysis_write(
+        db, analysis_id=analysis_id, user_id=user.id,
+        generation=payload.generation, trash_version=payload.trash_version,
+    )
+    verify_analysis_graph(db, analysis_id, user.id)
+    entry = new_receipt(db, "analysis", user.id, analysis_id, payload.generation)
+    db.execute(update(AnalysisProject).where(AnalysisProject.id == analysis_id).values(
+        trash_receipt=entry.receipt,
+        trash_version=AnalysisProject.trash_version + 1,
+        updated_at=AnalysisProject.updated_at,
+    ))
+    db.commit()
+    return Response(status_code=204, headers={
+        "X-NovaQ-Trash-Receipt": entry.receipt,
+        "X-NovaQ-Trash-Expires": entry.expires_at.isoformat(),
+    })
 
 
 @router.get("/{analysis_id}/datasets")
@@ -224,6 +262,7 @@ def upload_analysis_dataset(
         records, provenance = normalize_analysis_input(frame, stored)
     except (uploads.UploadError, AnalysisIngestionError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    lock_existing_analysis(db, analysis, user.id)
     safe_filename = uploads.safe_stem(file.filename or "upload")
     dataset = Dataset(
         user_id=user.id,
@@ -278,6 +317,7 @@ def _apply_setup_upload(db: Session, analysis: AnalysisProject, user: User, file
     if derivation.errors or derivation.setup is None:
         raise HTTPException(status_code=422, detail=" ".join(derivation.errors))
     setup = QueueSetup.model_validate(derivation.setup)
+    lock_existing_analysis(db, analysis, user.id)
     safe_filename = uploads.safe_stem(filename or "upload")
     records = derivation.records
     dataset = Dataset(

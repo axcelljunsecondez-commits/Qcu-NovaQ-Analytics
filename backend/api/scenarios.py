@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.api.analysis_schemas import unknown_queue_setup
+from backend.api.analysis_writes import lock_existing_analysis, lock_existing_dataset, lock_existing_scenario
 from backend.api.current_dataset import resolve_current_dataset
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.optimization import OptimizeBatchRequest, SegmentInput, optimize_batch
@@ -353,6 +354,8 @@ def create_scenario(
         raise HTTPException(status_code=404, detail="Dataset not found in this Analysis.")
     if analysis is None and dataset is not None and dataset.analysis_id is not None:
         analysis = db.get(AnalysisProject, dataset.analysis_id)
+        if analysis is None or analysis.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Analysis not found.")
     if analysis is None:
         if dataset is None:
             analysis = (
@@ -376,8 +379,6 @@ def create_scenario(
             )
             db.add(analysis)
             db.flush()
-        if dataset is not None:
-            dataset.analysis_id = analysis.id
     _check_size(payload.results, settings)
     _check_size(payload.settings, settings)
     if "break_check" in payload.results:
@@ -395,6 +396,11 @@ def create_scenario(
         data_binding = setup_digest({"generation": dataset.generation, "records": dataset.normalized_json,
                                      "validation": dataset.validation_report_json, "rows": dataset.row_count})
     _verify_calculation(payload, dataset, analysis)
+    lock_existing_analysis(db, analysis, user.id)
+    if dataset is not None:
+        lock_existing_dataset(db, dataset, user.id)
+        if dataset.analysis_id is None:
+            dataset.analysis_id = analysis.id
     if plan_breaks_requested:
         assert dataset is not None
         db.refresh(analysis)
@@ -474,6 +480,7 @@ def patch_scenario(
     settings: Settings = Depends(get_settings),
 ) -> dict:
     scenario = _own_scenario(db, user, scenario_id)
+    lock_existing_scenario(db, scenario, user.id)
     if payload.results is not None:
         _check_size(payload.results, settings)
     if (payload.settings is not None and payload.settings != scenario.settings_json) or (
@@ -501,6 +508,7 @@ def delete_scenario(
     user: User = Depends(get_current_user),
 ) -> dict:
     scenario = _own_scenario(db, user, scenario_id)
+    lock_existing_scenario(db, scenario, user.id)
     db.delete(scenario)
     db.commit()
     return {"detail": "Scenario deleted."}

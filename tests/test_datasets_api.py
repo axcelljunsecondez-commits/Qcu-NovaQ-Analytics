@@ -242,7 +242,8 @@ def test_bulk_delete_removes_review_uploads_and_keeps_planning_data(db_engine, c
 
     response = _bulk_delete(client, first, second)
     assert response.status_code == 200, response.text
-    assert response.json() == {"deleted_ids": [first["id"], second["id"]]}
+    assert response.json()["deleted_ids"] == [first["id"], second["id"]]
+    assert len({entry["receipt"] for entry in response.json()["receipts"]}) == 2
     assert client.get(f"/datasets/{first['id']}").status_code == 404
     assert client.get(f"/datasets/{second['id']}").status_code == 404
     assert client.get(f"/datasets/{planning['id']}").status_code == 200
@@ -315,7 +316,7 @@ def test_bulk_delete_rejects_stale_and_foreign_targets_without_mutation(db_engin
     assert _bulk_delete(client, stale).status_code == 404
     assert _bulk_delete(client, own, foreign).status_code == 404
     assert client.get(f"/datasets/{own['id']}").status_code == 200
-    assert _bulk_delete(client, own).json() == {"deleted_ids": [own["id"]]}
+    assert _bulk_delete(client, own).json()["deleted_ids"] == [own["id"]]
     with session_factory() as db:
         assert db.get(Dataset, foreign["id"]) is not None
 

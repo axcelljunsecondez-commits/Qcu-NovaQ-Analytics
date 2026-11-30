@@ -1,4 +1,5 @@
 import { http } from '../lib/http'
+import type { TrashReceipt } from './trash'
 import type { DatasetOut } from './types'
 
 export const listDatasets = async (analysisId?: number): Promise<{ datasets: DatasetOut[] }> => {
@@ -31,7 +32,14 @@ export const deleteDataset = async (id: number): Promise<unknown> => {
   return res.data
 }
 
-export const deleteDatasets = async (datasets: { id: number; generation: string }[]): Promise<{ deleted_ids: number[] }> => {
-  const res = await http.post<{ deleted_ids: number[] }>('/datasets/bulk-delete', { datasets })
+interface DeleteDatasetsResult {
+  deleted_ids: number[]
+  receipts?: Array<TrashReceipt & { name: string }>
+}
+
+export const deleteDatasets = async (
+  datasets: { id: number; generation: string; trash_version?: number }[],
+): Promise<DeleteDatasetsResult> => {
+  const res = await http.post<DeleteDatasetsResult>('/datasets/bulk-delete', { datasets })
   return res.data
 }

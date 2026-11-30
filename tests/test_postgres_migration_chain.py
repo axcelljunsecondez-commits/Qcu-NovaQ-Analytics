@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session
+
+from backend.db.models import AnalysisProject, Dataset, Job, Scenario, TrashReceipt, User
+from backend.operations.cleanup_trash import cleanup_batch
 
 
 @pytest.mark.parametrize("starting_revision", [None, "0001", "0002"])
@@ -59,24 +64,33 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
         command.upgrade(config, "head")
         target = create_engine(target_url)
         with target.connect() as connection:
-            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0008"
+            assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                "0012_trash_purge"
+            )
+            assert connection.execute(text(
+                "SELECT relrowsecurity FROM pg_class WHERE oid = 'public.trash_receipts'::regclass"
+            )).scalar_one() is True
             if starting_revision == "0001":
                 row = connection.execute(
                     text(
-                        "SELECT d.user_id,s.user_id,d.analysis_id,s.analysis_id "
+                        "SELECT d.user_id,s.user_id,d.analysis_id,s.analysis_id,a.generation "
                         "FROM datasets d JOIN scenarios s ON s.dataset_id=d.id "
+                        "JOIN analysis_projects a ON a.id=d.analysis_id "
                         "WHERE d.id=201"
                     )
                 ).one()
                 assert row[0] == row[1] == 101
                 assert row[2] == row[3]
                 assert row[2] is not None
+                assert len(row[4]) == 32
             if starting_revision:
                 verified = connection.execute(
                     text("SELECT email_normalized,email_verified_at FROM users WHERE id=101")
                 ).one()
                 assert verified[0] == "owner@example.com"
                 assert verified[1] is not None
+        if starting_revision is None:
+            _verify_scheduled_purge(target)
         target.dispose()
     finally:
         with admin.connect() as connection:
@@ -86,3 +100,91 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
             )
             connection.execute(text(f'DROP DATABASE IF EXISTS "{database}"'))
         admin.dispose()
+
+
+def _verify_scheduled_purge(engine):
+    with Session(engine, expire_on_commit=False) as db:
+        assert db.scalar(text(
+            "SELECT NOT EXISTS (SELECT 1 FROM pg_proc p, LATERAL aclexplode(p.proacl) acl "
+            "WHERE p.oid = 'public.novaq_purge_expired_trash(integer)'::regprocedure "
+            "AND acl.grantee = 0 AND acl.privilege_type = 'EXECUTE') AND NOT p.prosecdef "
+            "FROM pg_proc p WHERE p.oid = 'public.novaq_purge_expired_trash(integer)'::regprocedure"
+        )) is True
+        assert not db.scalars(text(
+            "SELECT oid FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role') "
+            "AND has_function_privilege(oid, 'public.novaq_purge_expired_trash(integer)', 'EXECUTE')"
+        )).all()
+        owner = User(email="trash-owner@example.com", email_normalized="trash-owner@example.com")
+        other = User(email="trash-other@example.com", email_normalized="trash-other@example.com")
+        db.add_all((owner, other))
+        db.flush()
+        analysis = AnalysisProject(user_id=owner.id, name="Expired analysis")
+        db.add(analysis)
+        db.flush()
+        dataset = Dataset(
+            user_id=owner.id, analysis_id=analysis.id, name="Owned dataset",
+            source_filename="owned.csv", source_format="csv",
+        )
+        loose_dataset = Dataset(
+            user_id=owner.id, name="Expired standalone dataset",
+            source_filename="standalone.csv", source_format="csv",
+        )
+        future_dataset = Dataset(
+            user_id=other.id, name="Recoverable dataset",
+            source_filename="recoverable.csv", source_format="csv",
+        )
+        db.add_all((dataset, loose_dataset, future_dataset))
+        db.flush()
+        scenario = Scenario(user_id=owner.id, analysis_id=analysis.id, dataset_id=dataset.id, name="Owned scenario")
+        owned_job = Job(user_id=owner.id, kind="test", params_json={"analysis_id": analysis.id})
+        db.add_all((scenario, owned_job))
+        db.flush()
+        external_job = Job(
+            user_id=other.id, kind="test",
+            result_json={"evidence_ids": {"selection": owned_job.id}},
+        )
+        db.add(external_job)
+        instant = datetime.now(timezone.utc)
+        expired_analysis = TrashReceipt(
+            kind="analysis", owner_id=owner.id, target_id=analysis.id,
+            target_generation=analysis.generation, expires_at=instant - timedelta(hours=1),
+        )
+        expired_dataset = TrashReceipt(
+            kind="dataset", owner_id=owner.id, target_id=loose_dataset.id,
+            target_generation=loose_dataset.generation, expires_at=instant - timedelta(hours=2),
+        )
+        future_receipt = TrashReceipt(
+            kind="dataset", owner_id=other.id, target_id=future_dataset.id,
+            target_generation=future_dataset.generation, expires_at=instant + timedelta(hours=1),
+        )
+        db.add_all((expired_analysis, expired_dataset, future_receipt))
+        db.flush()
+        analysis.trash_receipt = expired_analysis.receipt
+        loose_dataset.trash_receipt = expired_dataset.receipt
+        future_dataset.trash_receipt = future_receipt.receipt
+        db.commit()
+
+        assert db.execute(text("SELECT * FROM public.novaq_purge_expired_trash(1)")).one() == (1, 0)
+        db.commit()
+        assert cleanup_batch(db) == (0, 1)
+        db.expire_all()
+        assert expired_analysis.retry_at is not None
+        assert db.scalars(select(AnalysisProject.id)).all() == [analysis.id]
+        assert set(db.scalars(select(Dataset.id))) == {dataset.id, future_dataset.id}
+        assert cleanup_batch(db) == (0, 0)
+        db.delete(external_job)
+        expired_analysis.retry_at = instant - timedelta(seconds=1)
+        db.commit()
+        with engine.begin() as held:
+            held.execute(text("SELECT id FROM analysis_projects WHERE id = :id FOR UPDATE"), {"id": analysis.id})
+            assert cleanup_batch(db) == (0, 1)
+        db.refresh(expired_analysis)
+        assert expired_analysis.retry_at is not None and expired_analysis.retry_at > instant
+        expired_analysis.retry_at = instant - timedelta(seconds=1)
+        db.commit()
+        assert cleanup_batch(db) == (1, 0)
+        assert db.scalars(select(AnalysisProject.id)).all() == []
+        assert db.scalars(select(Scenario.id)).all() == []
+        assert db.scalars(select(Job.id)).all() == []
+        assert db.scalars(select(Dataset.id)).all() == [future_dataset.id]
+        assert db.scalars(select(TrashReceipt.receipt)).all() == [future_receipt.receipt]

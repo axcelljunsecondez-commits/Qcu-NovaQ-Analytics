@@ -30,6 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.api.analyses import own_analysis
+from backend.api.analysis_writes import lock_existing_analysis
 from backend.api.current_dataset import CurrentDatasetStatus, resolve_current_dataset
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.scenarios import setup_fingerprint
@@ -492,6 +493,7 @@ def put_closing_policy(
 ) -> dict[str, Any]:
     """Save the rule for future runs. It is not part of the Setup fingerprint; stored runs keep their own."""
     analysis = own_analysis(db, user, analysis_id)
+    lock_existing_analysis(db, analysis, user.id)
     analysis.shared_closing_policy = body.closing_policy
     db.commit()
     return {"closing_policy": analysis.shared_closing_policy}
@@ -533,6 +535,7 @@ def put_arrival_cutoff(
         reason = _arrival_cutoff_reason(horizon, periods, allowance, False)
         if reason is not None:
             raise HTTPException(status_code=422, detail=reason)
+    lock_existing_analysis(db, analysis, user.id)
     analysis.shared_arrival_allowance_minutes = allowance
     db.commit()
     return {"allowance_minutes": allowance}
@@ -654,6 +657,7 @@ def create_continuous_run(
         tenant_id=user.tenant_id,
         finished_at=datetime.now(timezone.utc),
     )
+    lock_existing_analysis(db, analysis, user.id)
     db.add(job)
     db.commit()
     db.refresh(job)

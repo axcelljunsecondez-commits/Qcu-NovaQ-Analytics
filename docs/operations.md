@@ -269,6 +269,28 @@ pressure, backup age/failure, migration failure, and restart loops. Run `python
 -m backend.operations.cleanup_auth_records` to preview expired/revoked records;
 add `--apply --retention-days 7` only after reviewing the preview.
 
+### Trash cleanup on Supabase
+
+The restore deadline is seven days. A cleanup job checks for expired records in
+the active database every 15 minutes. Backup retention is managed separately.
+
+After the reviewed migration and application release, enable Supabase Cron and
+register the `novaq-trash-cleanup` job as the trusted database operator. Use
+`*/15 * * * *` and this command for the production schema:
+
+```sql
+SET statement_timeout = '30s';
+SELECT purged, deferred FROM public.novaq_purge_expired_trash(8);
+```
+
+The operator requires access to the workspace tables through the existing
+trusted database connection. The function is private to its owner.
+
+Verify the job registration and a successful run in Supabase before closing the
+release. Check for failed runs or a growing expired backlog. Disable the schedule
+before a database rollback. The local PostgreSQL worker uses the same purge
+function, and the SQLite worker uses its local implementation.
+
 ### Native Render behind Cloudflare Pages: signed ingress contract
 
 This mode is distinct from the existing Compose `direct` mode. Set

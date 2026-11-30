@@ -1,4 +1,5 @@
 import { http } from '../lib/http'
+import type { TrashReceipt } from './trash'
 import type { AnalysisCurrentOut, AnalysisProjectOut, DatasetOut, DatasetPreviewOut, DatasetPurpose, QueueSetup, SharedAggregateApplyIn, SharedAggregateApplyOut, SharedAggregatePreviewOut } from './types'
 
 export interface AnalysisInput {
@@ -11,6 +12,24 @@ export interface AnalysisInput {
 export async function listAnalyses(): Promise<{ analyses: AnalysisProjectOut[] }> {
   const { data } = await http.get<{ analyses: AnalysisProjectOut[] }>('/analyses')
   return data
+}
+
+export async function listAnalysisFiles(): Promise<{ analyses: AnalysisProjectOut[] }> {
+  const { data } = await http.get<{ analyses: AnalysisProjectOut[] }>('/analyses', {
+    params: { include_archived: true },
+  })
+  return data
+}
+
+export async function deleteAnalysis(id: number, generation: string, trashVersion?: number): Promise<TrashReceipt | undefined> {
+  const { headers } = await http.delete(`/analyses/${id}`, {
+    data: { generation, trash_version: trashVersion },
+  })
+  const receipt = headers['x-novaq-trash-receipt']
+  const expiresAt = headers['x-novaq-trash-expires']
+  if (typeof receipt === 'string' && typeof expiresAt === 'string') {
+    return { receipt, expires_at: expiresAt }
+  }
 }
 
 export async function createAnalysis(payload: AnalysisInput): Promise<{ analysis: AnalysisProjectOut }> {

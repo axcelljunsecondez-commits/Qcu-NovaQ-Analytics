@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Route, Routes } from 'react-router-dom'
 import { renderWithProviders } from '../test/test-utils'
@@ -9,6 +9,11 @@ import { RequireRole } from '../auth/RequireRole'
 const listUsersMock = vi.fn()
 const createUserMock = vi.fn()
 const updateUserMock = vi.fn()
+const trashRequests = vi.hoisted(() => ({ find: vi.fn(), restore: vi.fn() }))
+vi.mock('../api/trash', () => ({
+  findTrashItem: trashRequests.find,
+  restoreTrashItem: trashRequests.restore,
+}))
 
 vi.mock('../api/users', () => ({
   listUsers: (...args: unknown[]) => listUsersMock(...args),
@@ -37,7 +42,7 @@ const users = {
       id: 2,
       email: 'c@d.e',
       role: 'analyst',
-      active: false,
+      active: true,
       created_at: '2026-02-01T00:00:00Z',
     },
   ],
@@ -49,6 +54,8 @@ beforeEach(() => {
   createUserMock.mockReset()
   updateUserMock.mockReset()
   meMock.mockReset()
+  trashRequests.find.mockReset()
+  trashRequests.restore.mockReset()
   listUsersMock.mockResolvedValue(users)
   createUserMock.mockResolvedValue({ user: { ...users.users[0] } })
   updateUserMock.mockResolvedValue({ user: { ...users.users[0] } })
@@ -66,6 +73,49 @@ function renderAdmin() {
 }
 
 describe('AdminPage', () => {
+  it('restores the exact receipt to its original account after confirmation', async () => {
+    meMock.mockResolvedValue({ user: users.users[0] })
+    const receipt = 'ab'.repeat(16)
+    trashRequests.find.mockResolvedValue({
+      receipt, kind: 'analysis', name: 'Checkout report', owner_email: 'c@d.e',
+      expires_at: '2026-12-06T01:02:03Z', dataset_count: 4, scenario_count: 2, job_count: 3,
+    })
+    trashRequests.restore.mockResolvedValue(undefined)
+    renderAdmin()
+    const trash = await screen.findByRole('region', { name: 'Trash' })
+    const field = within(trash).getByLabelText('Deletion receipt')
+    fireEvent.change(field, { target: { value: 'partial' } })
+    fireEvent.click(within(trash).getByRole('button', { name: 'Find receipt' }))
+    expect(within(trash).getByRole('alert')).toHaveTextContent('Enter the full deletion receipt.')
+    expect(trashRequests.find).not.toHaveBeenCalled()
+    fireEvent.change(field, { target: { value: ` ${receipt.toUpperCase()} ` } })
+    fireEvent.click(within(trash).getByRole('button', { name: 'Find receipt' }))
+    expect(await within(trash).findByText('Original account: c@d.e')).toBeVisible()
+    expect(trashRequests.find.mock.calls.map(([id]) => id)).toEqual([receipt])
+    expect(within(trash).getByText(/Uploaded files: 4/)).toHaveTextContent('Saved scenarios: 2')
+    fireEvent.click(within(trash).getByRole('button', { name: 'Restore' }))
+    const modal = within(trash).getByRole('alertdialog')
+    expect(modal).toHaveTextContent('Restore Checkout report to the original account, c@d.e?')
+    fireEvent.click(within(modal).getByRole('button', { name: 'Cancel' }))
+    expect(trashRequests.restore).not.toHaveBeenCalled()
+    fireEvent.click(within(trash).getByRole('button', { name: 'Restore' }))
+    fireEvent.click(within(within(trash).getByRole('alertdialog')).getByRole('button', { name: 'Restore' }))
+    expect(await within(trash).findByText('Item restored to its original account.')).toBeVisible()
+    expect(trashRequests.restore.mock.calls.map(([id]) => id)).toEqual([receipt])
+    expect(within(trash).queryByText('Original account: c@d.e')).not.toBeInTheDocument()
+  })
+
+  it('shows the expired deadline without offering restore', async () => {
+    meMock.mockResolvedValue({ user: users.users[0] })
+    trashRequests.find.mockRejectedValue({ response: { status: 410 } })
+    renderAdmin()
+    const trash = await screen.findByRole('region', { name: 'Trash' })
+    fireEvent.change(within(trash).getByLabelText('Deletion receipt'), { target: { value: 'a'.repeat(32) } })
+    fireEvent.click(within(trash).getByRole('button', { name: 'Find receipt' }))
+    expect(await within(trash).findByRole('alert')).toHaveTextContent('The restore deadline has passed.')
+    expect(within(trash).queryByRole('button', { name: 'Restore' })).not.toBeInTheDocument()
+  })
+
   it('shows the Forbidden component for a non-admin user', async () => {
     meMock.mockResolvedValue({
       user: { id: 1, email: 'a@b.c', role: 'analyst', active: true, created_at: '2026-01-01T00:00:00Z' },
@@ -73,6 +123,7 @@ describe('AdminPage', () => {
     renderAdmin()
     expect(await screen.findByText('You do not have permission to view this page.')).toBeInTheDocument()
     expect(listUsersMock).not.toHaveBeenCalled()
+    expect(screen.queryByLabelText('Deletion receipt')).not.toBeInTheDocument()
   })
 
   it('renders the users table for an admin', async () => {
@@ -82,8 +133,11 @@ describe('AdminPage', () => {
     renderAdmin()
     expect(await screen.findByText('c@d.e')).toBeInTheDocument()
     const table = within(screen.getByRole('table'))
-    expect(table.getByText('admin')).toBeInTheDocument()
-    expect(table.getByText('analyst')).toBeInTheDocument()
+    expect(table.getByText('Owner')).toBeInTheDocument()
+    expect(table.getByText('Analyst')).toBeInTheDocument()
+    const ownerRow = table.getByRole('row', { name: /a@b\.c/ })
+    expect(within(ownerRow).queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Role')).not.toBeInTheDocument()
   })
 
   it('creates a user from the form', async () => {
@@ -104,7 +158,7 @@ describe('AdminPage', () => {
     })
   })
 
-  it('deactivates a user after confirmation', async () => {
+  it('blocks an analyst after confirmation', async () => {
     const user = userEvent.setup()
     meMock.mockResolvedValue({
       user: { id: 1, email: 'a@b.c', role: 'admin', active: true, created_at: '2026-01-01T00:00:00Z' },
@@ -112,9 +166,9 @@ describe('AdminPage', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     renderAdmin()
     await screen.findByText('a@b.c')
-    await user.click(screen.getAllByRole('button', { name: 'Deactivate' })[0])
+    await user.click(screen.getByRole('button', { name: 'Block account' }))
     await waitFor(() => {
-      expect(updateUserMock).toHaveBeenCalledWith(1, { active: false })
+      expect(updateUserMock).toHaveBeenCalledWith(2, { active: false })
     })
   })
 

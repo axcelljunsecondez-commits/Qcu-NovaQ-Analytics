@@ -16,6 +16,7 @@ const previewMock = vi.fn()
 const listDatasetsMock = vi.fn()
 
 vi.mock('../api/analyses', () => ({
+  listAnalysisFiles: vi.fn(async () => ({ analyses: [] })),
   previewSharedAggregateDataset: vi.fn(async () => ({ mode: 'declined', reasons: [] })),
   applySharedAggregateDataset: vi.fn(),
   getAnalysis: (...args: unknown[]) => getAnalysisMock(...args),

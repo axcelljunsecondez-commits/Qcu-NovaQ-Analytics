@@ -40,6 +40,10 @@ def upgrade() -> None:
 def downgrade() -> None:
     if not _has_column():
         return
-    if op.get_bind().dialect.name != "sqlite":
-        op.drop_constraint(CONSTRAINT, TABLE, type_="check")
+    if op.get_bind().dialect.name == "sqlite":
+        with op.batch_alter_table(TABLE) as batch:
+            batch.drop_constraint(CONSTRAINT, type_="check")
+            batch.drop_column(COLUMN)
+        return
+    op.drop_constraint(CONSTRAINT, TABLE, type_="check")
     op.drop_column(TABLE, COLUMN)

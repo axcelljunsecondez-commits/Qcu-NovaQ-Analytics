@@ -45,9 +45,13 @@ def _analysis(db: Session, user: User, analysis_id: int, *, lock: bool = False) 
 
     analysis = own_analysis(db, user, analysis_id)
     if lock:
-        analysis = db.execute(select(AnalysisProject).where(
+        locked = db.execute(select(AnalysisProject).where(
             AnalysisProject.id == analysis_id, AnalysisProject.user_id == user.id,
-        ).with_for_update().execution_options(populate_existing=True)).scalar_one()
+            AnalysisProject.generation == analysis.generation,
+        ).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
+        if locked is None:
+            raise HTTPException(status_code=404, detail="Analysis not found.")
+        analysis = locked
     if analysis.archived_at is not None:
         raise HTTPException(status_code=409, detail="Archived analyses cannot accept uploads.")
     return analysis
@@ -227,6 +231,8 @@ def apply_shared_aggregate(
         next_update += timedelta(microseconds=1)
     changed = cast(CursorResult, db.execute(update(AnalysisProject).where(
         AnalysisProject.id == analysis.id, AnalysisProject.user_id == user.id,
+        AnalysisProject.generation == analysis.generation,
+        AnalysisProject.trash_receipt.is_(None), AnalysisProject.trash_version == analysis.trash_version,
         timestamp_matches,
         AnalysisProject.archived_at.is_(None),
     ).values(queue_setup_json=applied, setup_status=setup_status(setup),

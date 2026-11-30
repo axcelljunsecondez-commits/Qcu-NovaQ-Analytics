@@ -53,6 +53,18 @@ services:
       interval: 3s
       timeout: 5s
       retries: 30
+  trash-cleanup:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["python", "-m", "backend.operations.cleanup_trash", "--watch"]
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://novaq_test:integration-only@db:5432/novaq_test
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
   web:
     build:
       context: .

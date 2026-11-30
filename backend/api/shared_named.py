@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.api.analyses import own_analysis
+from backend.api.analysis_writes import lock_existing_analysis
 from backend.api.current_dataset import is_for_planning, is_successfully_processed
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.scenarios import setup_fingerprint
@@ -660,6 +661,7 @@ def create_named_run(
     # B1 steps 3-6: insert, re-read the database's representation in the same transaction, and commit
     # only on exact agreement. On any difference nothing is committed and no run id is exposed.
     try:
+        lock_existing_analysis(db, analysis, user.id)
         db.add(job)
         db.flush()
         checks = _persistence_identity_checks(result, _reread_result_json(db, job.id))
