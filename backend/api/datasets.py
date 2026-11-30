@@ -8,18 +8,19 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import ColumnElement, String, and_, cast, delete, exists, or_, select, tuple_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import ColumnElement, and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from backend.api.analysis_schemas import unknown_queue_setup
+from backend.api.analysis_writes import lock_existing_analysis, lock_existing_dataset
 from backend.api.current_dataset import REVIEW, resolve_current_dataset
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.settings import Settings
+from backend.api.trash import dataset_referenced, new_receipt
 from backend.data import uploads
 from backend.data.data_dates import data_dates
 from backend.data.ingestion import to_segment_records, validate_and_normalize
-from backend.db.models import AnalysisProject, Dataset, Job, Scenario, User
+from backend.db.models import AnalysisProject, Dataset, User
 from backend.db.session import get_db
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
@@ -35,6 +36,7 @@ class DatasetOut(BaseModel):
     validation: dict
     created_at: datetime
     generation: str | None = None
+    trash_version: int = 0
     normalized: list | None = None
     # B10: what the upload is for, and whether it is the analysis's current planning dataset.
     purpose: str = "planning"
@@ -48,6 +50,7 @@ class DatasetOut(BaseModel):
 class DatasetDeleteTarget(BaseModel):
     id: Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
     generation: Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{32}$")]
+    trash_version: Annotated[int, Field(strict=True, ge=0)] = 0
 
 
 class BulkDeleteDatasetsIn(BaseModel):
@@ -56,15 +59,7 @@ class BulkDeleteDatasetsIn(BaseModel):
 
 def _can_bulk_delete() -> ColumnElement[bool]:
     """Protect all attached planning data, even when an older upload is no longer current."""
-    has_scenario = exists().where(Scenario.dataset_id == Dataset.id)
-    has_job = exists().where(
-        Job.user_id == Dataset.user_id,
-        or_(
-            cast(Job.params_json["dataset_id"].as_string(), String) == cast(Dataset.id, String),
-            Job.params_json["dataset_generation"].as_string() == Dataset.generation,
-        ),
-    )
-    return and_(or_(Dataset.analysis_id.is_(None), Dataset.purpose == REVIEW), ~has_scenario, ~has_job)
+    return and_(or_(Dataset.analysis_id.is_(None), Dataset.purpose == REVIEW), ~dataset_referenced())
 
 
 def current_dataset_ids(db: Session, owner_id: int, analysis_ids) -> set[int]:
@@ -88,6 +83,7 @@ def _to_out(dataset: Dataset, include_normalized: bool = False, is_current: bool
         "validation": dataset.validation_report_json,
         "created_at": dataset.created_at,
         "generation": dataset.generation,
+        "trash_version": dataset.trash_version,
         "normalized": dataset.normalized_json if include_normalized else None,
         "purpose": dataset.purpose or "planning",
         "is_current": is_current,
@@ -155,6 +151,8 @@ def create_dataset(
         )
         db.add(analysis)
         db.flush()
+    else:
+        lock_existing_analysis(db, analysis, user.id)
     dataset = Dataset(
         user_id=user.id,
         analysis_id=analysis.id,
@@ -200,45 +198,44 @@ def bulk_delete_datasets(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict:
-    requested = {dataset.id: dataset.generation for dataset in payload.datasets}
+    requested = {dataset.id: (dataset.generation, dataset.trash_version) for dataset in payload.datasets}
     if len(requested) != len(payload.datasets):
         raise HTTPException(status_code=422, detail={"code": "duplicate_dataset_ids"})
 
-    # PostgreSQL locks rows in ID order, including against new Scenario foreign-key references.
-    locked = db.execute(
-        select(Dataset.id, Dataset.generation)
-        .where(Dataset.user_id == user.id, Dataset.id.in_(requested))
-        .order_by(Dataset.id)
-        .with_for_update()
-    ).all()
-    if {row.id: row.generation for row in locked} != requested:
+    datasets = db.scalars(select(Dataset).where(
+        Dataset.user_id == user.id, Dataset.id.in_(requested),
+    ).order_by(Dataset.id)).all()
+    if {row.id: (row.generation, row.trash_version) for row in datasets} != requested:
         raise HTTPException(status_code=404, detail="Dataset not found.")
 
-    try:
-        # A direct, conditional DELETE checks usage again at mutation time and avoids the
-        # legacy single-delete ORM cascade. A partially matched batch is rolled back.
-        deleted = db.scalars(
-            delete(Dataset)
+    parent_ids = sorted({row.analysis_id for row in datasets if row.analysis_id is not None})
+    for parent_id in parent_ids:
+        parent = db.get(AnalysisProject, parent_id)
+        if parent is None or parent.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Dataset not found.")
+        lock_existing_analysis(db, parent, user.id)
+    entries = {}
+    for row in datasets:
+        lock_existing_dataset(db, row, user.id)
+        entry = new_receipt(db, "dataset", user.id, row.id, row.generation)
+        changed = db.scalar(
+            update(Dataset)
             .where(
-                Dataset.user_id == user.id,
-                tuple_(Dataset.id, Dataset.generation).in_(list(requested.items())),
-                _can_bulk_delete(),
+                Dataset.id == row.id, Dataset.user_id == user.id, Dataset.trash_receipt.is_(None),
+                Dataset.trash_version == row.trash_version, _can_bulk_delete(),
             )
+            .values(trash_receipt=entry.receipt, trash_version=Dataset.trash_version + 1)
             .returning(Dataset.id)
             .execution_options(synchronize_session=False)
-        ).all()
-        if len(deleted) != len(requested):
+        )
+        if changed is None:
             db.rollback()
             raise HTTPException(status_code=409, detail={"code": "dataset_in_use"})
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        if getattr(exc.orig, "sqlstate", None) == "23503" or getattr(
-            exc.orig, "sqlite_errorname", None
-        ) == "SQLITE_CONSTRAINT_FOREIGNKEY":
-            raise HTTPException(status_code=409, detail={"code": "dataset_in_use"}) from exc
-        raise
-    return {"deleted_ids": list(requested)}
+        entries[row.id] = {
+            "receipt": entry.receipt, "expires_at": entry.expires_at.isoformat(), "name": row.source_filename,
+        }
+    db.commit()
+    return {"deleted_ids": list(requested), "receipts": [entries[item] for item in requested]}
 
 
 @router.get("/{dataset_id}")
@@ -259,6 +256,12 @@ def delete_dataset(
     user: User = Depends(get_current_user),
 ) -> dict:
     dataset = _own_dataset(db, user, dataset_id)
+    if dataset.analysis_id is not None:
+        analysis = db.get(AnalysisProject, dataset.analysis_id)
+        if analysis is None or analysis.user_id != user.id:
+            raise HTTPException(status_code=404, detail="Dataset not found.")
+        lock_existing_analysis(db, analysis, user.id)
+    lock_existing_dataset(db, dataset, user.id)
     db.delete(dataset)
     db.commit()
     return {"detail": "Dataset deleted."}

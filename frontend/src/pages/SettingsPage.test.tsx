@@ -18,6 +18,7 @@ vi.mock('../api/auth', () => ({
 }))
 vi.mock('../api/analyses', () => ({
   listAnalyses: vi.fn(async () => ({ analyses: [] })),
+  listAnalysisFiles: vi.fn(async () => ({ analyses: [] })),
 }))
 vi.mock('../api/datasets', () => ({
   listDatasets: vi.fn(async () => ({ datasets: [] })),

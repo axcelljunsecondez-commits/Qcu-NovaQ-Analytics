@@ -77,6 +77,18 @@ def _as_aware(value: datetime) -> datetime:
 
 def create_session(db: Session, user_id: int, ttl_hours: float) -> str:
     """Create a session record and return its plaintext token (shown once)."""
+    # Serialize issuance with account blocking, and recheck access after the
+    # credential verification step in case an owner blocked the account since.
+    active_user = db.scalar(
+        update(User)
+        .where(User.id == user_id, User.active.is_(True))
+        .values(active=User.active)
+        .returning(User.id)
+        .execution_options(synchronize_session=False)
+    )
+    if active_user is None:
+        db.rollback()
+        raise AuthApiError(403, "account_inactive", "This account is inactive.")
     token = secrets.token_urlsafe(32)
     record = SessionRecord(
         user_id=user_id,
@@ -219,6 +231,9 @@ def revoke_session(db: Session, token: str | None) -> None:
 
 def revoke_all_sessions(db: Session, user_id: int) -> None:
     """Revoke every non-revoked session belonging to a user."""
+    # Apply any pending account change before looking up sessions. Issuance
+    # locks the same account row before inserting a new session.
+    db.flush()
     records = db.execute(
         select(SessionRecord).where(SessionRecord.user_id == user_id)
     ).scalars().all()

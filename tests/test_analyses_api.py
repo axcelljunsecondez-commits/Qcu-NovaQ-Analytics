@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from threading import Event
 
 import pytest
+from sqlalchemy import select, update
 
+from backend.api import trash
+from backend.db.models import AnalysisProject, Dataset, Job, Scenario, TrashReceipt, User
 from backend.queueing_engine.services.model_explanations import analyze_segments
 from tests.helpers import clear_cookies, create_user, csrf_header, login
 
@@ -84,6 +90,185 @@ def test_cross_user_analysis_is_404(db_engine, client):
     login(client, "b@example.com", "pw")
     assert client.get(f"/analyses/{analysis_id}").status_code == 404
     assert upload(client, analysis_id).status_code == 404
+
+
+def test_delete_analysis_removes_only_its_uploads_and_results(db_engine, client, session_factory, monkeypatch):
+    create_user(db_engine, "owner@example.com", "pw")
+    login(client, "owner@example.com", "pw")
+    kept = create_analysis(client, "Keep")
+    target = create_analysis(client, "Delete")
+    kept_data = upload(client, kept["id"]).json()["dataset"]["id"]
+    data_id = upload(client, target["id"]).json()["dataset"]["id"]
+    review = client.post(
+        f"/analyses/{target['id']}/datasets?purpose=review",
+        headers=csrf_header(client), files={"file": ("review.csv", AGGREGATE, "text/csv")},
+    )
+    assert review.status_code == 201
+    with session_factory() as db:
+        project = db.get(AnalysisProject, target["id"])
+        assert project is not None
+        db.add(Scenario(user_id=project.user_id, analysis_id=project.id, dataset_id=data_id, name="Saved"))
+        db.add_all([
+            Job(user_id=project.user_id, kind="current", params_json={"analysis_id": item["id"]})
+            for item in (kept, target)
+        ])
+        db.commit()
+
+    url = f"/analyses/{target['id']}"
+    body = {"generation": target["generation"]}
+    assert client.request("DELETE", url, json=body).status_code == 403
+    clear_cookies(client)
+    create_user(db_engine, "other@example.com", "pw")
+    login(client, "other@example.com", "pw")
+    assert client.request("DELETE", url, headers=csrf_header(client), json=body).status_code == 404
+    clear_cookies(client)
+    login(client, "owner@example.com", "pw")
+    moved = client.request("DELETE", url, headers=csrf_header(client), json=body)
+    assert moved.status_code == 204
+    receipt = moved.headers["x-novaq-trash-receipt"]
+    deadline = datetime.fromisoformat(moved.headers["x-novaq-trash-expires"])
+    assert client.get(url).status_code == 404
+    assert client.get(f"/datasets/{data_id}").status_code == 404
+    assert client.get(f"/reports/datasets/{data_id}/pdf").status_code == 404
+    assert client.get("/scenarios").json()["scenarios"] == []
+    assert client.post("/admin/trash/lookup", headers=csrf_header(client), json={"receipt": receipt}).status_code == 403
+    clear_cookies(client)
+    create_user(db_engine, "admin@example.com", "pw", role="admin")
+    login(client, "admin@example.com", "pw")
+    review_meta = client.post("/admin/trash/lookup", headers=csrf_header(client), json={"receipt": receipt}).json()
+    assert review_meta["owner_email"] == "owner@example.com"
+    assert review_meta["dataset_count"] == 2
+    assert review_meta["scenario_count"] == review_meta["job_count"] == 1
+    monkeypatch.setattr(trash, "checked_time", lambda _: deadline)
+    assert client.post("/admin/trash/restore", headers=csrf_header(client), json={"receipt": receipt}).status_code == 410
+    with session_factory() as db:
+        assert db.get(AnalysisProject, target["id"]) is not None
+        assert trash.purge_expired_trash(db) == (1, 0)
+        assert db.scalars(select(Dataset.id)).all() == [kept_data]
+        assert db.scalars(select(Scenario.id)).all() == []
+        assert db.scalars(select(Job.params_json)).all() == [{"analysis_id": kept["id"]}]
+
+    clear_cookies(client)
+    login(client, "owner@example.com", "pw")
+    replacement = create_analysis(client, "Replacement")
+    assert replacement["id"] > target["id"]
+    assert client.request(
+        "DELETE", f"/analyses/{replacement['id']}", headers=csrf_header(client), json=body,
+    ).status_code == 404
+    assert client.get(f"/analyses/{replacement['id']}").status_code == 200
+
+
+def test_restore_exact_analysis_preserves_original_account_and_separate_upload_trash(
+    db_engine, client, session_factory,
+):
+    create_user(db_engine, "owner@example.com", "pw")
+    login(client, "owner@example.com", "pw")
+    original = create_analysis(client, "Same analysis")
+    other = create_analysis(client, "Same analysis")
+    dataset = upload(client, original["id"]).json()["dataset"]
+    other_dataset = upload(client, other["id"]).json()["dataset"]
+    review = client.post(
+        f"/analyses/{original['id']}/datasets?purpose=review", headers=csrf_header(client),
+        files={"file": ("input.csv", AGGREGATE, "text/csv")},
+    ).json()["dataset"]
+    file_receipt = client.post("/datasets/bulk-delete", headers=csrf_header(client), json={
+        "datasets": [{"id": review["id"], "generation": review["generation"]}],
+    }).json()["receipts"][0]["receipt"]
+    path = f"/analyses/{original['id']}"
+    moved = client.request("DELETE", path, headers=csrf_header(client), json={"generation": original["generation"]})
+    receipt = moved.headers["x-novaq-trash-receipt"]
+
+    clear_cookies(client)
+    create_user(db_engine, "admin@example.com", "pw", role="admin")
+    login(client, "admin@example.com", "pw")
+    assert client.post("/admin/trash/restore", headers=csrf_header(client), json={"receipt": file_receipt}).status_code == 409
+    assert client.post("/admin/trash/restore", json={"receipt": receipt}).status_code == 403
+    assert client.post("/admin/trash/restore", headers=csrf_header(client), json={
+        "receipt": receipt, "owner_id": other["id"],
+    }).status_code == 422
+    assert client.post("/admin/trash/restore", headers=csrf_header(client), json={"receipt": receipt}).status_code == 204
+    assert client.post("/admin/trash/restore", headers=csrf_header(client), json={"receipt": receipt}).status_code == 404
+
+    clear_cookies(client)
+    login(client, "owner@example.com", "pw")
+    restored = client.get(path).json()["analysis"]
+    assert restored["generation"] == original["generation"]
+    assert restored["trash_version"] == 2
+    assert client.get(f"/datasets/{dataset['id']}").json()["dataset"]["generation"] == dataset["generation"]
+    assert client.get(f"/datasets/{other_dataset['id']}").status_code == 200
+    assert client.get(f"/datasets/{review['id']}").status_code == 404
+    assert client.request(
+        "DELETE", path, headers=csrf_header(client), json={"generation": original["generation"]},
+    ).status_code == 404
+    with session_factory() as db:
+        db.execute(update(TrashReceipt).where(TrashReceipt.receipt == file_receipt)
+                   .values(expires_at=datetime(2000, 1, 1, tzinfo=timezone.utc)))
+        db.commit()
+        assert trash.purge_expired_trash(db) == (1, 0)
+        assert db.get(Dataset, review["id"]) is None
+
+
+def test_trash_restore_checks_deadline_after_waiting_for_target_lock(
+    db_engine, client, session_factory, monkeypatch,
+):
+    admin = create_user(db_engine, "owner@example.com", "pw", role="admin")
+    login(client, "owner@example.com", "pw")
+    original = create_analysis(client)
+    moved = client.request("DELETE", f"/analyses/{original['id']}", headers=csrf_header(client),
+                           json={"generation": original["generation"]})
+    receipt = moved.headers["x-novaq-trash-receipt"]
+    deadline = datetime.fromisoformat(moved.headers["x-novaq-trash-expires"])
+    read = Event()
+    entry_lookup = trash._entry
+
+    def mark_read(db, code):
+        entry = entry_lookup(db, code)
+        read.set()
+        return entry
+
+    def attempt_restore():
+        with session_factory() as db:
+            owner = db.get(User, admin.id)
+            assert owner is not None
+            return trash.restore_trash(trash.TrashRequest(receipt=receipt), db, owner)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with session_factory() as locked:
+            entry = entry_lookup(locked, receipt)
+            trash._target(locked, entry, lock=True)
+            monkeypatch.setattr(trash, "_entry", mark_read)
+            result = pool.submit(attempt_restore)
+            assert read.wait(10)
+            monkeypatch.setattr(trash, "checked_time", lambda _: deadline)
+            locked.rollback()
+        with pytest.raises(trash.HTTPException) as error:
+            result.result(timeout=10)
+        assert error.value.status_code == 410
+    with session_factory() as db:
+        assert trash.purge_expired_trash(db) == (1, 0)
+        assert db.get(AnalysisProject, original["id"]) is None
+
+
+def test_delete_analysis_preserves_data_linked_to_another_analysis(db_engine, client, session_factory):
+    create_user(db_engine, "owner@example.com", "pw")
+    login(client, "owner@example.com", "pw")
+    target = create_analysis(client, "Original")
+    other = create_analysis(client, "Other")
+    data_id = upload(client, target["id"]).json()["dataset"]["id"]
+    with session_factory() as db:
+        project = db.get(AnalysisProject, other["id"])
+        assert project is not None
+        db.add(Scenario(user_id=project.user_id, analysis_id=project.id, dataset_id=data_id, name="Legacy link"))
+        db.commit()
+
+    url = f"/analyses/{target['id']}"
+    response = client.request(
+        "DELETE", url, headers=csrf_header(client), json={"generation": target["generation"]},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "analysis_data_in_use"
+    assert client.get(url).status_code == 200
+    assert client.get(f"/datasets/{data_id}").status_code == 200
 
 
 def test_queue_setup_validation_and_separate_queue_state(db_engine, client):

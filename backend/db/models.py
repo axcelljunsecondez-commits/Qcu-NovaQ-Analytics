@@ -11,11 +11,13 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -37,6 +39,13 @@ class User(Base):
     """Application user with a role of admin or analyst."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        Index(
+            "uq_users_single_admin", "role", unique=True,
+            postgresql_where=text("role = 'admin'"),
+            sqlite_where=text("role = 'admin'"),
+        ).ddl_if(dialect=("postgresql", "sqlite")),  # type: ignore[arg-type]
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
@@ -114,6 +123,7 @@ class AnalysisProject(Base):
 
     __tablename__ = "analysis_projects"
     __table_args__ = (
+        UniqueConstraint("generation", name="uq_analysis_projects_generation"),
         CheckConstraint(
             "shared_closing_policy IS NULL OR shared_closing_policy IN ('DRAIN', 'HARD_CUTOFF')",
             name="ck_analysis_projects_shared_closing_policy",
@@ -122,9 +132,11 @@ class AnalysisProject(Base):
             "shared_arrival_allowance_minutes IN (0, 15, 30, 45, 60)",
             name="ck_analysis_projects_shared_arrival_allowance",
         ),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    generation: Mapped[str] = mapped_column(String(32), default=new_generation)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     name: Mapped[str] = mapped_column(String(255))
     service_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -137,6 +149,8 @@ class AnalysisProject(Base):
     # fingerprint. Null until the owner chooses; the engine has no default.
     shared_closing_policy: Mapped[str | None] = mapped_column(String(16), nullable=True)
     shared_arrival_allowance_minutes: Mapped[int] = mapped_column(Integer, server_default="0", nullable=False)
+    trash_receipt: Mapped[str | None] = mapped_column(String(32), nullable=True, unique=True, index=True)
+    trash_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -191,6 +205,8 @@ class Dataset(Base):
     # Set once at insert. Migration 0005 also installs a database default, and the database refuses
     # any change to the token and any reissue of it (generation_registry, below).
     generation: Mapped[str] = mapped_column(String(32), default=new_generation)
+    trash_receipt: Mapped[str | None] = mapped_column(String(32), nullable=True, unique=True, index=True)
+    trash_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # B10 (migration 0006): what the upload is for, fixed at upload. Only planning files can become
     # the analysis's current dataset; every dataset that existed before B10 is planning.
     purpose: Mapped[str] = mapped_column(String(16), nullable=False, default="planning", server_default="planning")
@@ -200,6 +216,20 @@ class Dataset(Base):
     scenarios: Mapped[list[Scenario]] = relationship(
         back_populates="dataset", cascade="all, delete-orphan"
     )
+
+
+class TrashReceipt(Base):
+    """Identity and deadline for one deletion without copying its data."""
+
+    __tablename__ = "trash_receipts"
+
+    receipt: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_generation)
+    kind: Mapped[str] = mapped_column(String(16))
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    target_id: Mapped[int] = mapped_column(Integer)
+    target_generation: Mapped[str] = mapped_column(String(32))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Scenario(Base):

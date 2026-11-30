@@ -42,6 +42,7 @@ from backend.api.shared_named import router as named_shared_router
 from backend.api.simulation import router as simulation_router
 from backend.api.supervisor_schedule import router as supervisor_schedule_router
 from backend.api.templates import router as templates_router
+from backend.api.trash import router as trash_router
 from backend.api.users import router as users_router
 from backend.api.workflow import router as workflow_router
 from backend.db.session import create_engine_for
@@ -263,7 +264,9 @@ def create_app(
     engine = engine or create_engine_for(settings.database_url, settings)
     from sqlalchemy.orm import sessionmaker
 
-    SessionFactory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    from backend.db.workspace_session import WorkspaceSession
+
+    SessionFactory = sessionmaker(bind=engine, class_=WorkspaceSession, autoflush=False, expire_on_commit=False)
 
     def get_db():
         db: Session = SessionFactory()
@@ -338,6 +341,7 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(users_router)
+    app.include_router(trash_router)
     app.include_router(account_router)
     app.include_router(onboarding_router)
     app.include_router(datasets_router)

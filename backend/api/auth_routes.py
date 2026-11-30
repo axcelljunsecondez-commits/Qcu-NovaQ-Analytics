@@ -236,8 +236,9 @@ def login(payload: EmailPassword, request: Request, db: Session = Depends(get_db
     if user.email_verified_at is None:
         _security_event(request, "password_login", outcome="unverified", user_id=user.id)
         raise auth.AuthApiError(403, "email_not_verified", "Verify your email before signing in.")
+    response = auth.session_response(db, user, request.app.state.settings)
     _security_event(request, "password_login", outcome="success", user_id=user.id)
-    return auth.session_response(db, user, request.app.state.settings)
+    return response
 
 
 @router.post("/auth/logout")
@@ -327,8 +328,9 @@ def google_login(payload: GoogleCredential, request: Request, db: Session = Depe
             raise auth.AuthApiError(403, "account_inactive", "This account is inactive.")
         identity.last_login_at = datetime.now(timezone.utc)
         db.commit()
+        response = auth.session_response(db, user, request.app.state.settings)
         _security_event(request, "google_login", outcome="success", user_id=user.id)
-        return _google_response(auth.session_response(db, user, request.app.state.settings), request.app.state.settings)
+        return _google_response(response, request.app.state.settings)
 
     email = str(claims["email"])
     normalized = auth.normalize_email(email)
@@ -409,8 +411,9 @@ def google_login(payload: GoogleCredential, request: Request, db: Session = Depe
         if user is None or not user.active:
             raise auth.AuthApiError(403, "account_inactive", "This account is inactive.")
     db.refresh(user)
+    response = auth.session_response(db, user, request.app.state.settings)
     _security_event(request, "google_login", outcome="success", user_id=user.id)
-    return _google_response(auth.session_response(db, user, request.app.state.settings), request.app.state.settings)
+    return _google_response(response, request.app.state.settings)
 
 
 @router.post("/account/auth-identities/google")

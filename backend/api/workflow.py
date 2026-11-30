@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from backend.api.analyses import _to_out as analysis_out
 from backend.api.analyses import own_analysis, reviewable_dataset
 from backend.api.analysis_schemas import QueueSetup, setup_status
+from backend.api.analysis_writes import lock_existing_analysis
 from backend.api.current_dataset import is_for_planning, resolve_current_dataset
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.evidence_status import (
@@ -904,6 +905,7 @@ def _save_job(
         tenant_id=user.tenant_id,
         finished_at=now,
     )
+    lock_existing_analysis(db, analysis, user.id)
     db.add(job)
     db.commit()
     db.refresh(job)

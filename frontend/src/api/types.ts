@@ -127,6 +127,7 @@ export interface DatasetOut {
   is_current?: boolean | null
   can_delete?: boolean
   generation?: string
+  trash_version?: number
   // B11: first and last date the data covers (UTC dates); null = "Data period unavailable".
   data_dates?: DataDates | null
 }
@@ -270,6 +271,8 @@ export interface QueueSetup {
 
 export interface AnalysisProjectOut {
   id: number
+  generation?: string
+  trash_version?: number
   name: string
   service_type: string | null
   location_label: string | null

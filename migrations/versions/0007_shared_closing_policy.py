@@ -11,8 +11,8 @@ OD-B4a-1 = A).
 lives outside ``queue_setup_json`` so choosing or changing it never changes the Setup fingerprint, and
 every existing analysis starts with no rule chosen (the engine has no default closing rule).
 
-As in 0006, the column is added in place on both dialects: SQLite uses ``ALTER TABLE ... ADD COLUMN`` with
-an inline CHECK constraint and ``DROP COLUMN`` to downgrade (SQLite 3.35 or later). No generation guard is
+As in 0006, the column is added in place on both dialects. SQLite uses a table rebuild to remove the
+named check during downgrade, including when a later migration has rebuilt the table. No generation guard is
 installed on ``analysis_projects``, and nothing here touches one.
 """
 
@@ -52,7 +52,9 @@ def downgrade() -> None:
     if not _has_column():
         return
     if op.get_bind().dialect.name == "sqlite":
-        op.execute(f"ALTER TABLE {TABLE} DROP COLUMN {COLUMN}")
+        with op.batch_alter_table(TABLE) as batch:
+            batch.drop_constraint(CONSTRAINT, type_="check")
+            batch.drop_column(COLUMN)
         return
     op.drop_constraint(CONSTRAINT, TABLE, type_="check")
     op.drop_column(TABLE, COLUMN)

@@ -96,6 +96,15 @@ export function messageOf(error: unknown, fallback: string): string {
   return typeof detail === 'string' ? detail : fallback
 }
 
+export function formatTrashDeadline(expiresAt: string, locale?: string): string {
+  const date = new Date(expiresAt)
+  if (Number.isNaN(date.getTime())) return expiresAt
+  return new Intl.DateTimeFormat(locale, {
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+  }).format(date)
+}
+
 const EVIDENCE_STATUSES = new Set(['CURRENT', 'STALE_DATASET', 'STALE_SETUP', 'MISSING_DEPENDENCY', 'MISSING_PROVENANCE', 'UNSUPPORTED'])
 
 /**

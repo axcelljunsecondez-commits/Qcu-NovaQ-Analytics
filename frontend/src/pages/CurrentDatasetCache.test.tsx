@@ -53,6 +53,7 @@ vi.mock('../api/analyses', () => ({
   applySharedAggregateDataset: vi.fn(),
   getAnalysis: (...args: unknown[]) => getAnalysisMock(...args),
   listAnalyses: vi.fn(async () => ({ analyses: [] })),
+  listAnalysisFiles: vi.fn(async () => ({ analyses: [] })),
   getAnalysisCurrent: (...args: unknown[]) => getAnalysisCurrentMock(...args),
   listAnalysisDatasets: (...args: unknown[]) => listAnalysisDatasetsMock(...args),
   uploadAnalysisDataset: (...args: unknown[]) => uploadAnalysisDatasetMock(...args),
@@ -325,8 +326,8 @@ async function deleteOnDatasets(user: ReturnType<typeof userEvent.setup>, datase
   const row = (await screen.findByRole('rowheader', { name: `Week ${datasetId}` })).closest('tr')
   expect(row).not.toBeNull()
   await user.click(within(row as HTMLElement).getByRole('checkbox'))
-  await user.click(screen.getByRole('button', { name: 'Delete selected' }))
-  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete selected' }))
+  await user.click(screen.getByRole('button', { name: 'Move selected to Trash' }))
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Move to Trash' }))
   await waitFor(() => expect(deleteDatasetsMock).toHaveBeenCalledWith([{ id: datasetId, generation: generation(datasetId) }]))
   await waitFor(() => expect(screen.queryByRole('rowheader', { name: `Week ${datasetId}` })).not.toBeInTheDocument())
 }
@@ -435,7 +436,7 @@ describe('Current dataset changes and cached workflow evidence', () => {
     await user.click(screen.getByRole('link', { name: 'Open Datasets' }))
     expect(await screen.findByRole('checkbox', { name: 'Select week-12.csv' })).toBeDisabled()
     expect(screen.getByRole('checkbox', { name: 'Select week-11.csv' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Delete selected' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move selected to Trash' })).toBeDisabled()
     expect(deleteDatasetsMock).not.toHaveBeenCalled()
   })
 

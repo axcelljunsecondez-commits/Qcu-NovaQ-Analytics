@@ -8,36 +8,57 @@
   display: inline-grid;
   place-content: center;
   margin: 0;
+  padding: 0;
   width: 1.6rem;
   height: 1.6rem;
   vertical-align: middle;
-  border: 1px solid currentColor;
+  border: 0;
   border-radius: 50%;
-  color: var(--color-action-link);
+  background: transparent;
+  color: var(--color-border-control);
   cursor: pointer;
 }
 
-.manage-data-select:checked,
-.manage-data-select:indeterminate {
-  color: var(--color-action-primary-fg);
-  background: var(--color-action-primary-bg);
-  border-color: var(--color-action-primary-bg);
+.manage-data-select::before {
+  content: '';
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid currentColor;
+  border-radius: 50%;
 }
 
-.manage-data-select:checked::before {
-  content: '';
-  width: .55rem;
-  height: .3rem;
-  border: solid currentColor;
-  border-width: 0 0 .12rem .12rem;
-  transform: rotate(-45deg);
+.manage-data-select:focus {
+  box-shadow: none;
 }
 
-.manage-data-select:indeterminate::before {
+.app-shell input.manage-data-select:focus-visible {
+  outline: none;
+}
+
+.manage-data-select:focus-visible::before {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.manage-data-select:is(:checked, :indeterminate) {
+  color: var(--color-text-primary);
+}
+
+.manage-data-select:is(:checked, :indeterminate)::after {
   content: '';
-  width: .6rem;
-  height: .12rem;
+  grid-area: 1 / 1;
+  place-self: center;
+  width: .5rem;
+  height: .5rem;
+  border-radius: 50%;
   background: currentColor;
+}
+
+.manage-data-select:indeterminate::after {
+  height: .125rem;
+  border-radius: 1px;
 }
 
 .manage-data-select:disabled {
@@ -49,4 +70,8 @@
   overflow-wrap: anywhere;
   max-height: min(45vh, 20rem);
   overflow-y: auto;
+}
+
+.trash-receipts code {
+  overflow-wrap: anywhere;
 }

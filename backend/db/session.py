@@ -9,6 +9,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.api.settings import Settings, database_url_from_environment
+from backend.db.workspace_session import WorkspaceSession
 
 DATABASE_URL = database_url_from_environment()
 
@@ -46,7 +47,7 @@ def get_engine() -> Engine:
     return _engine
 
 
-SessionLocal = sessionmaker(bind=get_engine(), autoflush=False, expire_on_commit=False)
+SessionLocal = sessionmaker(bind=get_engine(), class_=WorkspaceSession, autoflush=False, expire_on_commit=False)
 
 
 def get_db():
