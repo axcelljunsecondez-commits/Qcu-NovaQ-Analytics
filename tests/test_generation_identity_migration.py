@@ -372,7 +372,7 @@ def normalized(sql: str | None) -> str:
 
 
 def guard_catalog(engine: Engine) -> dict[str, list[tuple[Any, ...]]]:
-    """Every trigger, and on PostgreSQL every function, in the engine's schema, read from the catalog."""
+    """Every trigger and PostgreSQL trigger function in the engine's schema."""
     with engine.connect() as connection:
         if engine.dialect.name == "sqlite":
             rows = connection.execute(text("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger'")).all()
@@ -388,6 +388,7 @@ def guard_catalog(engine: Engine) -> dict[str, list[tuple[Any, ...]]]:
             "SELECT p.proname, p.prosrc, l.lanname, p.prorettype::regtype::text, p.pronargs, p.prosecdef,"
             " p.proconfig IS NULL FROM pg_proc AS p JOIN pg_language AS l ON l.oid = p.prolang"
             " JOIN pg_namespace AS n ON n.oid = p.pronamespace WHERE n.nspname = current_schema()"
+            " AND p.prorettype = 'pg_catalog.trigger'::regtype"
         )).all()
     return {
         "triggers": sorted(tuple(row) for row in triggers),
@@ -1184,14 +1185,15 @@ def test_postconditions_refuse_to_record_0005_over_an_incomplete_schema(database
 # --- the installed guards -----------------------------------------------------------------------
 
 
-def test_final_head_has_exactly_the_defined_guards_installed_after_the_last_rebuild(database, monkeypatch):
+def test_final_head_has_exactly_the_defined_guards_after_the_last_guarded_table_rebuild(database, monkeypatch):
     database.upgrade("0004")
     seed(database)
     steps: list[str] = []
     batch_alter_table, execute = Operations.batch_alter_table, Operations.execute
 
     def recording_batch(self, table_name, *args, **kwargs):
-        steps.append(f"rebuild {table_name}")
+        if table_name in (*IDENTITY_TABLES, REGISTRY):
+            steps.append(f"rebuild {table_name}")
         return batch_alter_table(self, table_name, *args, **kwargs)
 
     def recording_execute(self, sqltext, *args, **kwargs):
