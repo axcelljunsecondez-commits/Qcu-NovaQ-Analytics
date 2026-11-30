@@ -1,12 +1,15 @@
 import { headingText } from '../lib/headingText'
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { listUsers, createUser, updateUser } from '../api/users'
 import { findTrashItem, restoreTrashItem, type TrashItem } from '../api/trash'
 import { ApiState } from '../components/ui/ApiState'
 import { ConfirmDialog } from '../components/ui/ConfirmDialog'
+import { Pagination } from '../components/ui/Pagination'
 import { formatTrashDeadline } from '../lib/format'
+
+const usersPerPage = 5
 
 function detailMessages(error: unknown): string[] {
   const detail = (error as { response?: { data?: { detail?: unknown } } }).response?.data?.detail
@@ -123,11 +126,25 @@ export function AdminPage() {
   const [password, setPassword] = useState('')
   const [banner, setBanner] = useState<string | null>(null)
   const [inlineErrors, setInlineErrors] = useState<string[]>([])
+  const [search, setSearch] = useState({ value: '', exact: false })
+  const [blockedOnly, setBlockedOnly] = useState(false)
+  const [page, setPage] = useState(0)
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false)
+  const [suggestionIndex, setSuggestionIndex] = useState(-1)
+  const statusFilter = useRef<HTMLSelectElement>(null)
+  const unblockTrigger = useRef<HTMLButtonElement | null>(null)
 
   const usersQuery = useQuery({
     queryKey: ['users'],
     queryFn: listUsers,
   })
+
+  useEffect(() => {
+    const trigger = unblockTrigger.current
+    if (!trigger || trigger.isConnected) return
+    unblockTrigger.current = null
+    if (document.activeElement === document.body) statusFilter.current?.focus()
+  }, [usersQuery.data])
 
   const createMutation = useMutation({
     mutationFn: createUser,
@@ -159,6 +176,7 @@ export function AdminPage() {
       void queryClient.invalidateQueries({ queryKey: ['users'] })
     },
     onError: () => {
+      unblockTrigger.current = null
       setBanner(t('errors.server'))
     },
   })
@@ -168,14 +186,58 @@ export function AdminPage() {
     createMutation.mutate({ email, password, role: 'analyst' })
   }
 
-  function handleToggle(id: number, current: boolean) {
+  function handleToggle(id: number, current: boolean, trigger: HTMLButtonElement) {
     const next = !current
+    const mayRemoveFocus = blockedOnly && next && document.activeElement === trigger
     if (window.confirm(next ? t('admin.confirm_activate') : t('admin.confirm_deactivate'))) {
+      unblockTrigger.current = mayRemoveFocus ? trigger : null
       toggleMutation.mutate({ id, active: next })
     }
   }
 
   const users = usersQuery.data?.users ?? []
+  const query = search.value.trim().toLowerCase()
+  const matchingUsers = users.filter((user) => {
+    const email = user.email.toLowerCase()
+    return (!blockedOnly || !user.active) && (search.exact ? email === query : email.includes(query))
+  })
+  const pageCount = Math.ceil(matchingUsers.length / usersPerPage)
+  const currentPage = Math.min(page, Math.max(0, pageCount - 1))
+  // A refetch can remove the last page of blocked accounts after an unblock.
+  if (currentPage !== page) setPage(currentPage)
+  const visibleUsers = matchingUsers.slice(currentPage * usersPerPage, (currentPage + 1) * usersPerPage)
+  const suggestions = query ? matchingUsers.slice(0, usersPerPage) : []
+  const expanded = suggestionsOpen && suggestions.length > 0
+  const activeSuggestion = expanded ? suggestions[suggestionIndex] : undefined
+
+  function changeSearch(value: string, exact = false) {
+    setSearch({ value, exact })
+    setPage(0)
+    setSuggestionIndex(-1)
+  }
+
+  function chooseSuggestion(value: string) {
+    changeSearch(value, true)
+    setSuggestionsOpen(false)
+  }
+
+  function handleSearchKeys(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Escape' && expanded) {
+      event.preventDefault()
+      setSuggestionsOpen(false)
+      setSuggestionIndex(-1)
+    } else if (event.key === 'Enter' && activeSuggestion) {
+      event.preventDefault()
+      chooseSuggestion(activeSuggestion.email)
+    } else if (suggestions.length > 0 && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault()
+      setSuggestionsOpen(true)
+      const last = suggestions.length - 1
+      setSuggestionIndex(event.key === 'ArrowDown'
+        ? Math.min(suggestionIndex + 1, last)
+        : suggestionIndex <= 0 ? last : Math.min(suggestionIndex - 1, last))
+    }
+  }
 
   return (
     <div>
@@ -228,6 +290,44 @@ export function AdminPage() {
           <ApiState.Empty message={t('admin.no_users')} />
         ) : (
           <div className="card">
+            <div className="admin-users-controls">
+              <div className="form-field admin-users-search">
+                <label htmlFor="admin-users-search">{t('admin.search_email')}</label>
+                <input id="admin-users-search" type="search" value={search.value}
+                  role="combobox" aria-autocomplete="list" aria-expanded={expanded}
+                  aria-controls={expanded ? 'admin-users-suggestions' : undefined}
+                  aria-activedescendant={activeSuggestion ? `admin-email-option-${activeSuggestion.id}` : undefined}
+                  autoComplete="off" spellCheck={false}
+                  onFocus={() => setSuggestionsOpen(true)}
+                  onBlur={() => { setSuggestionsOpen(false); setSuggestionIndex(-1) }}
+                  onChange={(event) => { changeSearch(event.target.value); setSuggestionsOpen(true) }}
+                  onKeyDown={handleSearchKeys} />
+                {expanded && (
+                  <ul id="admin-users-suggestions" className="admin-users-suggestions" role="listbox"
+                    aria-label={t('admin.email_suggestions')}>
+                    {suggestions.map((user) => (
+                      <li key={user.id} id={`admin-email-option-${user.id}`} role="option"
+                        aria-selected={activeSuggestion?.id === user.id}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => chooseSuggestion(user.email)}>
+                        {user.email}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="form-field">
+                <label htmlFor="admin-users-status">{t('admin.active')}</label>
+                <select id="admin-users-status" ref={statusFilter} value={blockedOnly ? 'blocked' : 'all'}
+                  onChange={(event) => { setBlockedOnly(event.target.value === 'blocked'); setPage(0) }}>
+                  <option value="all">{t('admin.status_all')}</option>
+                  <option value="blocked">{t('admin.status_inactive')}</option>
+                </select>
+              </div>
+            </div>
+            {visibleUsers.length === 0 ? (
+              <ApiState.Empty message={t('admin.no_matching_users')} />
+            ) : (
             <div className="table-scroll" role="region" aria-label={t('admin.user_table_caption')} tabIndex={0}>
             <table>
               <caption className="sr-only">{t('admin.user_table_caption')}</caption>
@@ -241,7 +341,7 @@ export function AdminPage() {
                 </tr>
               </thead>
               <tbody>
-                {users.map((u) => (
+                {visibleUsers.map((u) => (
                   <tr key={u.id}>
                     <th scope="row">{u.email}</th>
                     <td>{t(u.role === 'admin' ? 'admin.owner' : 'admin.role_analyst')}</td>
@@ -255,7 +355,7 @@ export function AdminPage() {
                       {u.role === 'analyst' && <button
                         type="button"
                         className="btn-ghost"
-                        onClick={() => handleToggle(u.id, u.active)}
+                        onClick={(event) => handleToggle(u.id, u.active, event.currentTarget)}
                         disabled={toggleMutation.isPending}
                       >
                         {u.active ? t('admin.deactivate') : t('admin.activate')}
@@ -266,6 +366,8 @@ export function AdminPage() {
               </tbody>
             </table>
             </div>
+            )}
+            <Pagination page={currentPage} pageCount={pageCount} onPageChange={setPage} numbered />
           </div>
         ))}
       <AdminTrash />
