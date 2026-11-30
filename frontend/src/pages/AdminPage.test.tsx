@@ -48,6 +48,16 @@ const users = {
   ],
 }
 
+const pagedUsers = [
+  users.users[0],
+  ...Array.from({ length: 12 }, (_, index) => ({
+    ...users.users[1],
+    id: index + 2,
+    email: `member${index + 1}@example.com`,
+    active: index % 2 === 0,
+  })),
+]
+
 beforeEach(() => {
   vi.restoreAllMocks()
   listUsersMock.mockReset()
@@ -138,6 +148,88 @@ describe('AdminPage', () => {
     const ownerRow = table.getByRole('row', { name: /a@b\.c/ })
     expect(within(ownerRow).queryByRole('button')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('Role')).not.toBeInTheDocument()
+  })
+
+  it('shows five accounts per page with numbered, next and previous controls', async () => {
+    const user = userEvent.setup()
+    meMock.mockResolvedValue({ user: users.users[0] })
+    listUsersMock.mockResolvedValue({ users: pagedUsers })
+    renderAdmin()
+
+    const table = within(await screen.findByRole('table'))
+    expect(table.getAllByRole('rowheader')).toHaveLength(5)
+    expect(screen.getByRole('button', { name: 'Page 1' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    expect(table.getAllByRole('rowheader')).toHaveLength(5)
+    expect(table.getByRole('rowheader', { name: 'member5@example.com' })).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'Page 3' }))
+    expect(table.getAllByRole('rowheader')).toHaveLength(3)
+    expect(screen.getByRole('button', { name: 'Page 3' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Previous' }))
+    expect(screen.getByText('Page 2 of 3')).toBeVisible()
+  })
+
+  it('finds matching emails from the first character and selects a suggestion with the keyboard', async () => {
+    const user = userEvent.setup()
+    meMock.mockResolvedValue({ user: users.users[0] })
+    listUsersMock.mockResolvedValue({ users: pagedUsers })
+    renderAdmin()
+
+    const search = await screen.findByRole('combobox', { name: 'Search by email' })
+    await user.click(screen.getByRole('button', { name: 'Page 3' }))
+    await user.type(search, 'M')
+    const suggestions = within(screen.getByRole('listbox', { name: 'Matching email addresses' }))
+    expect(suggestions.getAllByRole('option')).toHaveLength(5)
+    expect(suggestions.getByRole('option', { name: 'member1@example.com' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Page 1' })).toHaveAttribute('aria-current', 'page')
+
+    await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect(search).toHaveValue('member2@example.com')
+    expect(search).toHaveFocus()
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    const table = within(screen.getByRole('table'))
+    expect(table.getAllByRole('rowheader')).toHaveLength(1)
+    expect(table.getByRole('rowheader', { name: 'member2@example.com' })).toBeVisible()
+  })
+
+  it('limits suggestions to blocked accounts and handles a last page disappearing after unblock', async () => {
+    const user = userEvent.setup()
+    meMock.mockResolvedValue({ user: users.users[0] })
+    listUsersMock.mockResolvedValue({ users: pagedUsers })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    renderAdmin()
+
+    const status = await screen.findByRole('combobox', { name: 'Status' })
+    await user.selectOptions(status, 'blocked')
+    const search = screen.getByRole('combobox', { name: 'Search by email' })
+    await user.type(search, 'member1')
+    const suggestions = within(screen.getByRole('listbox'))
+    expect(suggestions.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'member10@example.com', 'member12@example.com',
+    ])
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+
+    await user.clear(search)
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    const table = within(screen.getByRole('table'))
+    expect(table.getAllByRole('rowheader')).toHaveLength(1)
+    expect(table.getByRole('rowheader', { name: 'member12@example.com' })).toBeVisible()
+    listUsersMock.mockResolvedValue({ users: pagedUsers.map((account) => account.id === 13 ? { ...account, active: true } : account) })
+    await user.click(table.getByRole('button', { name: 'Unblock account' }))
+    await waitFor(() => expect(table.getAllByRole('rowheader')).toHaveLength(5))
+    expect(status).toHaveFocus()
+    expect(table.queryByRole('rowheader', { name: 'member12@example.com' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument()
+
+    await user.type(search, 'no-such-account')
+    expect(screen.getByText('No accounts match your search or filter.')).toBeVisible()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 
   it('creates a user from the form', async () => {
