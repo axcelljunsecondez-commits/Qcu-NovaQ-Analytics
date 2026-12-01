@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../auth/useAuth'
+import { localBillingVisible, ownerTokenGrantsVisible } from '../api/localBilling'
 import { usePageContent } from '../lib/useContentEntrance'
 import { LanguageSelect } from '../components/layout/LanguageSelect'
 import { ExpandableSlides } from '../components/home/ExpandableSlides'
@@ -65,7 +66,11 @@ export function HomePage() {
         <QueueTypesComparison open={queuesOpen} onOpenChange={setQueuesOpen} />
       </main>
 
-      <footer className="home-footer"><span>NovaQ v1.0</span></footer>
+      <footer className="home-footer">
+        <span>NovaQ v1.0</span>
+        {(ownerTokenGrantsVisible || localBillingVisible) &&
+          <Link to={ownerTokenGrantsVisible ? '/contact' : '/pricing#contact'}>{t('token.contact')}</Link>}
+      </footer>
     </div>
   )
 }

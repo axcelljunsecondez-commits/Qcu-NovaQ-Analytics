@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.analyses import own_analysis
 from backend.api.analysis_writes import lock_existing_analysis
+from backend.api.billing_debits import BillingRoute
 from backend.api.current_dataset import CurrentDatasetStatus, resolve_current_dataset
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.scenarios import setup_fingerprint
@@ -62,7 +63,7 @@ from backend.queueing_engine.simulation.shared_playback import PlaybackConsisten
 from backend.queueing_engine.simulation.shared_replications import NO_VERDICT_REASON, run_shared_replications
 from backend.queueing_engine.simulation.simulation import RANDOM_SEED
 
-router = APIRouter(prefix="/analyses", tags=["shared-continuous"])
+router = APIRouter(prefix="/analyses", tags=["shared-continuous"], route_class=BillingRoute)
 logger = logging.getLogger("novaq.api.shared_continuous")
 
 JOB_KIND = "shared_continuous_preview"

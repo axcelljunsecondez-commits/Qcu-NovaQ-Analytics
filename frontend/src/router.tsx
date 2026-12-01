@@ -8,6 +8,7 @@ import { AppLayout } from './components/layout/AppLayout'
 import { PublicShell } from './components/layout/PublicShell'
 import { AnalysisWorkspace } from './components/analysis/AnalysisWorkspace'
 import { ApiState } from './components/ui/ApiState'
+import { localBillingVisible, ownerTokenGrantsVisible, tokenBalanceVisible } from './api/localBilling'
 
 // oxlint-disable react/only-export-components -- router module intentionally owns lazy route components and router config
 const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })))
@@ -32,6 +33,11 @@ const AnalysesPage = lazy(() => import('./pages/AnalysesPage').then((m) => ({ de
 const NewAnalysisPage = lazy(() => import('./pages/NewAnalysisPage').then((m) => ({ default: m.NewAnalysisPage })))
 const AnalysisSetupPage = lazy(() => import('./pages/AnalysisSetupPage').then((m) => ({ default: m.AnalysisSetupPage })))
 const DecisionEndpointPage = lazy(() => import('./components/analysis/DecisionEndpointPage').then((m) => ({ default: m.DecisionEndpointPage })))
+const TokenPricingPage = lazy(() => import('./pages/TokenPricingPage').then((m) => ({ default: m.TokenPricingPage })))
+const TokenBalancePage = lazy(() => import('./pages/TokenBalancePage').then((m) => ({ default: m.TokenBalancePage })))
+const AdminTokensPage = lazy(() => import('./pages/AdminTokensPage').then((m) => ({ default: m.AdminTokensPage })))
+const OwnerTokenGrantPage = lazy(() => import('./pages/OwnerTokenGrantPage').then((m) => ({ default: m.OwnerTokenGrantPage })))
+const ContactPage = lazy(() => import('./pages/ContactPage').then((m) => ({ default: m.ContactPage })))
 
 // oxlint-disable-next-line react/only-export-components -- router module intentionally mixes layout components with the router constant
 function RootLayout() {
@@ -105,6 +111,8 @@ export function createAppRouter() {
             { path: '/help', element: <HelpPage /> },
             { path: '/help/:topic', element: <HelpPage /> },
             { path: '/calculator', element: <QuickCalculatorPage /> },
+            ...(localBillingVisible ? [{ path: '/pricing', element: <TokenPricingPage /> }] : []),
+            ...(ownerTokenGrantsVisible ? [{ path: '/contact', element: <ContactPage /> }] : []),
           ],
         },
         {
@@ -144,12 +152,19 @@ export function createAppRouter() {
                 { path: '/simulation/replay', element: <QueueSimulationPage page="replay" /> },
                 { path: '/simulation/checks', element: <QueueSimulationPage page="checks" /> },
                 { path: '/tools/calculator', element: <QuickCalculatorPage /> },
+                ...(tokenBalanceVisible ? [{ path: '/tokens', element: <TokenBalancePage /> }] : []),
                 { path: '/settings', element: <Navigate to="/settings/account" replace /> },
                 { path: '/settings/:section', element: <SettingsPage /> },
                 {
                   path: '/settings/users',
                   element: <RequireRole role="admin" />,
-                  children: [{ index: true, element: <SettingsPage section="users" /> }],
+                  children: [
+                    { index: true, element: <SettingsPage section="users" /> },
+                    ...(tokenBalanceVisible ? [{
+                      path: ':accountId/tokens',
+                      element: ownerTokenGrantsVisible ? <OwnerTokenGrantPage /> : <AdminTokensPage />,
+                    }] : []),
+                  ],
                 },
                 // Compatibility redirects (spec §5). /settings/users keeps the admin-only check.
                 { path: '/dashboard', element: <Navigate to="/analyses" replace /> },

@@ -125,6 +125,12 @@ class Settings:
         self.environment = os.environ.get("NOVAQ_ENV", "development").strip().lower()
         if self.environment not in {"development", "test", "integration", "production"}:
             raise ValueError("NOVAQ_ENV must be development, test, integration, or production")
+        self.local_billing_enabled = _bool("NOVAQ_LOCAL_BILLING_ENABLED", False)
+        self.owner_token_grants_enabled = _bool("NOVAQ_OWNER_TOKEN_GRANTS_ENABLED", False)
+        if self.local_billing_enabled and self.owner_token_grants_enabled:
+            raise ValueError("NOVAQ_LOCAL_BILLING_ENABLED and NOVAQ_OWNER_TOKEN_GRANTS_ENABLED are mutually exclusive")
+        if self.local_billing_enabled and self.environment not in {"development", "test"}:
+            raise ValueError("NOVAQ_LOCAL_BILLING_ENABLED is allowed only in development or test")
         self.proxy_mode = os.environ.get("NOVAQ_PROXY_MODE", "direct").strip().lower()
         if self.proxy_mode not in {"direct", "pages_signed"}:
             raise ValueError("NOVAQ_PROXY_MODE must be direct or pages_signed")
@@ -169,6 +175,8 @@ class Settings:
         self.allowed_origins = _origins(raw_origins) if raw_origins else []
         self.cors_methods = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
         self.cors_headers = ["Content-Type", "X-CSRF-Token", "X-Request-ID"]
+        if self.local_billing_enabled:
+            self.cors_headers.append("Idempotency-Key")
 
         self.email_delivery_mode = os.environ.get("EMAIL_DELIVERY_MODE", "console").strip().lower()
         if self.email_delivery_mode not in {"console", "smtp"}:

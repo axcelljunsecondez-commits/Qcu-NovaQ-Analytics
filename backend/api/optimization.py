@@ -7,6 +7,7 @@ import math
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from backend.api.billing_debits import BillingRoute
 from backend.api.deps import get_current_user, user_rate_limit
 from backend.queueing_engine.config import (
     DEFAULT_MAX_SERVERS,
@@ -20,6 +21,7 @@ router = APIRouter(
     prefix="/optimize",
     tags=["optimization"],
     dependencies=[Depends(user_rate_limit("compute"))],
+    route_class=BillingRoute,
 )
 
 

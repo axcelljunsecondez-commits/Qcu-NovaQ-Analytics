@@ -4875,6 +4875,38 @@ a.btn-primary.home-start {
   font-size: 0.875rem;
 }
 
+.token-page {
+  display: grid;
+  gap: 1rem;
+  max-width: 64rem;
+  margin-inline: auto;
+}
+
+.token-page > :is(h1, p) {
+  margin: 0;
+}
+
+.token-fields {
+  display: grid;
+  gap: 1rem;
+  max-width: 33rem;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.token-review {
+  margin-block-start: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.token-table {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+}
+
 .home-note {
   margin: 8px 0 0;
   color: var(--text-secondary);

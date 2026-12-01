@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.api.analyses import _to_out as analysis_out
 from backend.api.analyses import own_analysis
+from backend.api.billing_debits import BillingRoute
 from backend.api.current_dataset import is_for_planning
 from backend.api.deps import get_current_user, user_rate_limit
 from backend.api.plan_breaks import break_plan_blockers, setup_with_proposed_breaks
@@ -26,7 +27,7 @@ from backend.queueing_engine.services.separate_optimization import (
     validate_des_replication_config,
 )
 
-router = APIRouter(prefix="/analyses", tags=["workflow"])
+router = APIRouter(prefix="/analyses", tags=["workflow"], route_class=BillingRoute)
 STALE = "The setup, data or check settings changed. Check the schedule again."
 
 

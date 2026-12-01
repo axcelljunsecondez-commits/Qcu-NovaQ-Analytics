@@ -1,4 +1,5 @@
 import { headingText } from '../../lib/headingText'
+import { TokenActionButton } from '../billing/TokenActionButton'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -197,9 +198,9 @@ function ContinuousRunBar({ analysisId, plan, compatibility, rule, stored, compa
       </p>}
       <div className="run-bar-row">
         {!compact && status}
-        <button type="button" className="btn-primary" onClick={start} disabled={!view.compatible || run.isPending || settingsPending}>
+        <TokenActionButton action={plan === 'current' ? 'run_current' : 'run_suggested'} type="button" className="btn-primary" onClick={start} disabled={!view.compatible || run.isPending || settingsPending}>
           {run.isPending ? t('common.loading') : t('continuous.run')}
-        </button>
+        </TokenActionButton>
         {view.expected_customers_per_day !== null && <span className="form-hint">{t('continuous.expected', { customers: Math.round(view.expected_customers_per_day) })}</span>}
       </div>
       {view.service_model && blocking.length === 0 && (

@@ -24,6 +24,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.db import generation_guards
 from backend.db.base import Base
+from backend.db.billing_models import BillingEntry, BillingGrant, BillingRequest, BillingSpend
 
 
 def new_generation() -> str:
