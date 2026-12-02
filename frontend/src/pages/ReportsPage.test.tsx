@@ -81,7 +81,10 @@ beforeEach(() => {
   fileMock.mockResolvedValue(new Blob(['%PDF']))
   fetchReportMock.mockResolvedValue(new Blob(['data']))
   createObjectURLMock.mockReturnValue('blob:report')
-  vi.stubGlobal('URL', { ...URL, createObjectURL: createObjectURLMock, revokeObjectURL: revokeObjectURLMock })
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+    createObjectURL: createObjectURLMock,
+    revokeObjectURL: revokeObjectURLMock,
+  }))
   clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 })
 
