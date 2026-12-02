@@ -207,7 +207,7 @@ def _balance(db: Session, account_id: int, now: datetime, *, manual_only: bool =
     )
     if manual_only:
         query = query.where(_manual_grant_filter())
-    return int(db.scalar(query))
+    return int(db.execute(query).scalar_one())
 
 
 def _entry_view(
