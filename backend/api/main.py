@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -24,6 +25,9 @@ from backend.api.account import router as account_router
 from backend.api.analyses import router as analyses_router
 from backend.api.analysis import router as analysis_router
 from backend.api.auth_routes import router as auth_router
+from backend.api.billing import BillingPrivacyMiddleware, owner_grants_router
+from backend.api.billing import router as billing_router
+from backend.api.billing_debits import BillingWorkspaceSession
 from backend.api.datasets import router as datasets_router
 from backend.api.deps import get_current_user
 from backend.api.email_delivery import build_email_sender
@@ -83,6 +87,8 @@ class CsrfDoubleSubmitMiddleware:
         session_cookie = cookies.get(settings.session_cookie_name)
         path = scope["path"]
         exempt = any(path == family or path.startswith(family + "/") for family in self.EXEMPT_FAMILIES)
+        if settings.local_billing_enabled and path.rstrip("/") == "/optimize/batch":
+            exempt = False
         if method not in self.SAFE_METHODS and session_cookie and not exempt:
             header = _header_from_scope(scope, "x-csrf-token")
             cookie = cookies.get(settings.csrf_cookie_name)
@@ -268,7 +274,11 @@ def create_app(
 
     SessionFactory = sessionmaker(bind=engine, class_=WorkspaceSession, autoflush=False, expire_on_commit=False)
 
-    def get_db():
+    def get_db(request: Request):
+        billing_db: BillingWorkspaceSession | None = getattr(request.state, "billing_db", None)
+        if billing_db is not None:
+            yield billing_db
+            return
         db: Session = SessionFactory()
         try:
             yield db
@@ -343,6 +353,16 @@ def create_app(
     app.include_router(users_router)
     app.include_router(trash_router)
     app.include_router(account_router)
+    if settings.local_billing_enabled and settings.environment in {"development", "test"}:
+        app.state.billing_confirmation_secret = secrets.token_bytes(32)
+        app.state.billing_session_factory = sessionmaker(
+            bind=engine, class_=BillingWorkspaceSession, autoflush=False, expire_on_commit=False,
+        )
+        app.add_middleware(BillingPrivacyMiddleware)
+        app.include_router(billing_router)
+    elif settings.owner_token_grants_enabled:
+        app.add_middleware(BillingPrivacyMiddleware)
+        app.include_router(owner_grants_router)
     app.include_router(onboarding_router)
     app.include_router(datasets_router)
     app.include_router(analysis_router)

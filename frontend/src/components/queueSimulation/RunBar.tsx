@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { TokenActionButton } from '../billing/TokenActionButton'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { getAnalysisCurrent } from '../../api/analyses'
@@ -88,9 +89,9 @@ export function RunBar({ context, run, compact = false }: { context: SimulationC
             legacy separate plans stop at closing (backend simulation.py), so the text would be false there. */}
         {run === 'suggested' && context.selectedSeparate && <span>{t('simulation.closing_rule_separate')}</span>}
         {!compact && status}
-        <button type="button" className="btn-primary" onClick={start} disabled={!canRun || runMutation.isPending}>
+        <TokenActionButton action={run === 'current' ? 'run_current' : 'run_suggested'} type="button" className="btn-primary" onClick={start} disabled={!canRun || runMutation.isPending}>
           {runMutation.isPending ? t('common.loading') : t(runLabelKey)}
-        </button>
+        </TokenActionButton>
       </div>
       </div>
       <p className="form-hint">

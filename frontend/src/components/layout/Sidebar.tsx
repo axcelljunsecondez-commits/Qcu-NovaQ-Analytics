@@ -4,6 +4,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
 import { listAnalyses } from '../../api/analyses'
+import { myTokens, tokenBalanceVisible } from '../../api/localBilling'
 import { useAuth } from '../../auth/useAuth'
 import { resolveLastAnalysis, storedLastAnalysis, subscribeLastAnalysis } from '../../lib/lastAnalysis'
 import { Tooltip } from '../ui/Tooltip'
@@ -37,6 +38,9 @@ export function Sidebar({ collapsed = false, onToggleCollapsed }: SidebarProps) 
   const location = useLocation()
   const [open, setOpen] = useState(false)
   const analyses = useQuery({ queryKey: ['analyses'], queryFn: listAnalyses, enabled: Boolean(user) })
+  const tokens = useQuery({
+    queryKey: ['my-tokens', user?.id], queryFn: myTokens, enabled: tokenBalanceVisible && Boolean(user), retry: false, gcTime: 0,
+  })
   const storedId = useSyncExternalStore(subscribeLastAnalysis, storedLastAnalysis)
   const lastAnalysisId = resolveLastAnalysis(analyses.data?.analyses, storedId)
 
@@ -110,6 +114,17 @@ export function Sidebar({ collapsed = false, onToggleCollapsed }: SidebarProps) 
               })}
             </div>
           ))}
+          {tokenBalanceVisible && user && <div className="nav-section">
+            <Tooltip label={t('token.title')} enabled={collapsed}>
+              <Link to="/tokens" className={location.pathname === '/tokens' ? 'active' : undefined}
+                aria-current={location.pathname === '/tokens' ? 'page' : undefined}>
+                <NavIcon name="calculator" />
+                <span className="nav-label">{tokens.data
+                  ? t('token.balance', { count: tokens.data.balance })
+                  : t('token.title')}</span>
+              </Link>
+            </Tooltip>
+          </div>}
         </nav>
         <div className="sidebar-footer">
           <div className="sidebar-product-note">

@@ -1,4 +1,5 @@
 import { headingText } from '../lib/headingText'
+import { TokenActionButton } from './billing/TokenActionButton'
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
@@ -316,7 +317,7 @@ export function SupervisorSchedule({ analysis }: { analysis: AnalysisProjectOut 
             </div>
           </details>
           <div className="supervisor-actions">
-            <button type="submit" className="btn-primary" aria-busy={busy === 'check'}>{t(busy === 'check' ? 'supervisor.checking' : 'supervisor.check')}</button>
+            <TokenActionButton action="generate_plans" type="submit" className="btn-primary" aria-busy={busy === 'check'}>{t(busy === 'check' ? 'supervisor.checking' : 'supervisor.check')}</TokenActionButton>
             <span className="form-hint">{t('supervisor.check_hint')}</span>
           </div>
         </fieldset>

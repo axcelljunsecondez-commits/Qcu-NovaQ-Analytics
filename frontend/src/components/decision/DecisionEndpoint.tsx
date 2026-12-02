@@ -1,4 +1,5 @@
 import { headingText } from '../../lib/headingText'
+import { TokenActionButton } from '../billing/TokenActionButton'
 import { useTranslation } from 'react-i18next'
 import type { WorkflowDecision } from '../../api/workflow'
 import { SELECTED_LOAD_METHOD_V1, type SimMcOut } from '../../api/types'
@@ -43,9 +44,9 @@ export function DecisionEndpoint({
           <h1 lang="en" className="page-title">{headingText(t, 'decision.plain.heading')}</h1>
           <p className="page-caption">{t('decision.plain.description')}</p>
         </div>
-        <button type="button" className="btn-primary" disabled={isPending} onClick={onDerive}>
+        <TokenActionButton action="run_checks" type="button" className="btn-primary" disabled={isPending} onClick={onDerive}>
           {isPending ? t('common.loading') : t('decision.derive')}
-        </button>
+        </TokenActionButton>
       </div>
 
       {decisionStale && <div className="alert alert-warn" role="status">{t('decision.plain.stale')} {t('decision.stale')}</div>}

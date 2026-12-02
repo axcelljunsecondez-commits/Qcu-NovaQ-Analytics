@@ -1,4 +1,5 @@
 import { headingText } from '../lib/headingText'
+import { TokenActionButton } from '../components/billing/TokenActionButton'
 /**
  * OptimizePage — Two-column layout matching reference design.
  * Left: controls panel (goal presets, settings, run button)
@@ -508,7 +509,7 @@ export function OptimizePage() {
               </div>
             </div>
             )}
-            <button
+            <TokenActionButton action="generate_plans"
               type="button"
               onClick={handleOptimize}
               disabled={running}
@@ -517,7 +518,7 @@ export function OptimizePage() {
               style={{ width: '100%', marginTop: '14px', padding: '12px 24px' }}
             >
               {running ? t('common.loading') : t('optimize.run')}
-            </button>
+            </TokenActionButton>
           </div>
         </div>
 
@@ -673,14 +674,14 @@ export function OptimizePage() {
                     style={{ width: '100%', padding: '8px 10px', border: '1px solid var(--color-border-control)', borderRadius: '8px', fontSize: '16px' }}
                   />
                 </div>
-                <button
+                <TokenActionButton action="generate_plans"
                   type="button"
                   className="btn-secondary" onClick={handleWhatIf}
                   disabled={running}
                   style={{ padding: '8px 16px' }}
                 >
                   {t('optimize.what_if')}
-                </button>
+                </TokenActionButton>
               </div>
             </div>
           )}

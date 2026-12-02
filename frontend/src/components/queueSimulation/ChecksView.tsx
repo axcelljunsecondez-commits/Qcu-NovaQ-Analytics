@@ -1,4 +1,5 @@
 import { headingText } from '../../lib/headingText'
+import { TokenActionButton } from '../billing/TokenActionButton'
 import simulationDefaults from '../../api/simulation-defaults.json'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -304,9 +305,9 @@ function SeparatePlanChecks({ context }: { context: SimulationContext }) {
         ) : staleDecision ? (
           <div className="alert alert-warn" role="status"><PlainAnswer plain={plainDecision({ status: null, stale: true, separate: true })} /></div>
         ) : error ? null : <p>{t('simulation.no_decision_yet')}</p>}
-        <button type="button" className={savedDecision ? 'btn-secondary' : 'btn-primary'} onClick={() => void checkPlan()} disabled={running || !hasDes}>
+        <TokenActionButton action="run_checks" type="button" className={savedDecision ? 'btn-secondary' : 'btn-primary'} onClick={() => void checkPlan()} disabled={running || !hasDes}>
           {running ? t('common.loading') : t('simulation.check_the_plan')}
-        </button>
+        </TokenActionButton>
         {!hasDes && <p className="form-hint">{t('simulation.sep_need_des')}</p>}
         {error && <div role="alert" className="alert alert-error">{error}</div>}
       </section>
@@ -541,7 +542,7 @@ function LegacyPlanChecks({ context }: { context: SimulationContext }) {
           </DecisionExplanation>}
           {needsSuggestedRun && <p className="form-hint">{t('continuous.arrival_checks_run_first')}</p>}
           {!!workflow.arrival_allowance_minutes && !needsSuggestedRun && <p className="form-hint">{t('continuous.arrival_checks_basis')}</p>}
-          <button type="button" className={savedDecision ? 'btn-secondary' : 'btn-primary'} onClick={() => void checkPlan()} disabled={running || needsSuggestedRun}>{running ? t('common.loading') : t('simulation.check_the_plan')}</button>
+          <TokenActionButton action="run_checks" type="button" className={savedDecision ? 'btn-secondary' : 'btn-primary'} onClick={() => void checkPlan()} disabled={running || needsSuggestedRun}>{running ? t('common.loading') : t('simulation.check_the_plan')}</TokenActionButton>
         </div>
         {error && <div role="alert" className="alert alert-error">{error}</div>}
       </section>

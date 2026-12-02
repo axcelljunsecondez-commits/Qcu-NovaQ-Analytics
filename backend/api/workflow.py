@@ -22,6 +22,7 @@ from backend.api.analyses import _to_out as analysis_out
 from backend.api.analyses import own_analysis, reviewable_dataset
 from backend.api.analysis_schemas import QueueSetup, setup_status
 from backend.api.analysis_writes import lock_existing_analysis
+from backend.api.billing_debits import BillingRoute
 from backend.api.current_dataset import is_for_planning, resolve_current_dataset
 from backend.api.deps import get_current_user, get_settings, user_rate_limit
 from backend.api.evidence_status import (
@@ -114,7 +115,7 @@ from backend.queueing_engine.statistics.selected_load_uncertainty import (
 )
 from backend.queueing_engine.utilization import THRESHOLD_TOLERANCE
 
-router = APIRouter(prefix="/analyses", tags=["workflow"])
+router = APIRouter(prefix="/analyses", tags=["workflow"], route_class=BillingRoute)
 
 ENGINE_VERSION = "novaq-2026-09-unified-des-v1"
 # C-PD (OD-C4 (i)): written on every separate-lines Current DES job since per-date files run one day per date.

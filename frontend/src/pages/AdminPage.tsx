@@ -2,7 +2,9 @@ import { headingText } from '../lib/headingText'
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { Link } from 'react-router-dom'
 import { listUsers, createUser, updateUser } from '../api/users'
+import { tokenBalanceVisible } from '../api/localBilling'
 import { findTrashItem, restoreTrashItem, type TrashItem } from '../api/trash'
 import { ApiState } from '../components/ui/ApiState'
 import { ConfirmDialog } from '../components/ui/ConfirmDialog'
@@ -365,6 +367,8 @@ export function AdminPage() {
                     </td>
                     <td>{new Date(u.created_at).toLocaleDateString()}</td>
                     <td>
+                      {tokenBalanceVisible && <Link className="btn-ghost" to={`/settings/users/${u.id}/tokens`}
+                        aria-label={t('token.manage_account', { email: u.email })}>{t('token.title')}</Link>}
                       {u.role === 'analyst' && <button
                         type="button"
                         className="btn-ghost"

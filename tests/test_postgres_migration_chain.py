@@ -65,11 +65,16 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
         target = create_engine(target_url)
         with target.connect() as connection:
             assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0012_trash_purge"
+                "0014_billing_spend_privacy"
             )
             assert connection.execute(text(
                 "SELECT relrowsecurity FROM pg_class WHERE oid = 'public.trash_receipts'::regclass"
             )).scalar_one() is True
+            assert connection.execute(text(
+                "SELECT count(*) FROM pg_class "
+                "WHERE relname IN ('billing_entries', 'billing_grants', 'billing_requests', 'billing_spends')"
+                " AND relnamespace = 'public'::regnamespace AND relrowsecurity"
+            )).scalar_one() == 4
             if starting_revision == "0001":
                 row = connection.execute(
                     text(
