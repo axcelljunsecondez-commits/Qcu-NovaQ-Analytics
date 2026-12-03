@@ -2306,5 +2306,12 @@
   "simulation.run_basis_per_date_baseline_breaks": "One continuous run per date · Current break schedule included",
   "simulation.current_breaks_help": "Current uses the break times in Data and setup. Customers stay in their own line, and service already underway can finish. New service pauses until the scheduled break ends. Optimized times apply only to a saved Suggested plan.",
   "simulation.current_breaks_moved_warning": "Some break times in this Setup were moved by an earlier version of NovaQ, so they may not match your uploaded file. Upload the file again to use the original break times.",
-  "charts.key_basis_baseline_breaks": "Current and Suggested follow different rules. Current keeps each line's own customers and your uploaded break times. Suggested sends new customers to an open line and uses the plan's saved breaks."
+  "charts.key_basis_baseline_breaks": "Current and Suggested follow different rules. Current keeps each line's own customers and your uploaded break times. Suggested sends new customers to an open line and uses the plan's saved breaks.",
+  "not_found.title": "Page not found",
+  "not_found.description": "Check the address or use one of the links below.",
+  "not_found.home": "Go to homepage",
+  "not_found.help": "Open Help",
+  "policy.site_links": "Site links",
+  "policy.privacy": "Privacy Policy",
+  "policy.terms": "Terms of Service"
 }

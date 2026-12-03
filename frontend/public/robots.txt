@@ -1,0 +1,5 @@
+User-agent: *
+Disallow: /api$
+Disallow: /api/
+
+Sitemap: https://novaq.site/sitemap.xml

@@ -37,6 +37,8 @@ describe('public authentication flows', () => {
   it('validates registration confirmation and shows generic sent state', async () => {
     const user = userEvent.setup()
     renderWithProviders(<RegisterPage />, { route: '/register' })
+    expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy')
+    expect(screen.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms')
     await user.type(screen.getByLabelText('Email'), 'new@example.com')
     await user.type(screen.getByLabelText('Password'), 'password123')
     await user.type(screen.getByLabelText('Confirm password'), 'different123')

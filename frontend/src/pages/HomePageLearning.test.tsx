@@ -12,6 +12,13 @@ beforeEach(() => {
 })
 
 describe('Approved homepage learning behavior', () => {
+  it('shows both policy links in the localized home footer', () => {
+    renderWithProviders(<HomePage />, { lang: 'tl' })
+    const footer = within(screen.getByRole('contentinfo'))
+    expect(footer.getByRole('link', { name: 'Patakaran sa Privacy' })).toHaveAttribute('href', '/privacy')
+    expect(footer.getByRole('link', { name: 'Mga Tuntunin ng Serbisyo' })).toHaveAttribute('href', '/terms')
+  })
+
   it('opens How it works without hash navigation and loops its three accessible steps', async () => {
     const user = userEvent.setup()
     renderWithProviders(<HomePage />)
