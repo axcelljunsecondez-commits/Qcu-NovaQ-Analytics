@@ -32,7 +32,7 @@ export function TokenHistoryTable({ entries, renderAction, showPaymentDetails = 
             <td><time dateTime={entry.created_at}>{formatTrashDeadline(entry.created_at, i18n.resolvedLanguage)}</time></td>
             <td>{entry.expires_at
               ? <time dateTime={entry.expires_at}>{formatTrashDeadline(entry.expires_at, i18n.resolvedLanguage)}</time>
-              : '—'}</td>
+              : entry.kind === 'welcome_credit' ? t('token.no_expiration') : '—'}</td>
             {renderAction && <td>{renderAction(entry)}</td>}
           </tr>
         ))}</tbody>

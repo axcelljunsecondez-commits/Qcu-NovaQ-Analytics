@@ -6,6 +6,8 @@ import hashlib
 import hmac
 import json
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal, NoReturn
@@ -13,14 +15,21 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, aliased
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.api.deps import get_current_user, require_role
-from backend.db.billing_models import BillingEntry, BillingGrant, BillingRequest
+from backend.db.billing_models import (
+    WELCOME_CREDIT_CAMPAIGN,
+    WELCOME_CREDIT_TOKENS,
+    BillingEntry,
+    BillingGrant,
+    BillingRequest,
+    WelcomeCreditDecision,
+)
 from backend.db.models import User
 from backend.db.session import get_db
 
@@ -191,10 +200,23 @@ def _child(db: Session, entry_id: int) -> str | None:
     return db.scalar(select(BillingEntry.kind).where(BillingEntry.related_entry_id == entry_id))
 
 
-def _manual_grant_filter():
+def _owner_grant_filter():
     # Simulated gift names are always lowercase. SUBSTR equality is case-sensitive
     # on both ledger databases, unlike SQLite's default LIKE operator.
-    return func.substr(BillingEntry.campaign, 1, len(MANUAL_GRANT_PREFIX)) == MANUAL_GRANT_PREFIX
+    return or_(
+        BillingEntry.campaign == WELCOME_CREDIT_CAMPAIGN,
+        func.substr(BillingEntry.campaign, 1, len(MANUAL_GRANT_PREFIX)) == MANUAL_GRANT_PREFIX,
+    )
+
+
+def _welcome_credit(db: Session, account_id: int) -> BillingEntry | None:
+    return db.scalar(select(BillingEntry).where(
+        BillingEntry.account_id == account_id, BillingEntry.campaign == WELCOME_CREDIT_CAMPAIGN,
+    ))
+
+
+def _eligible_for_welcome_credit(user: User) -> bool:
+    return user.active and user.role == "analyst" and user.email_verified_at is not None
 
 
 def _balance(db: Session, account_id: int, now: datetime, *, manual_only: bool = False) -> int:
@@ -203,10 +225,12 @@ def _balance(db: Session, account_id: int, now: datetime, *, manual_only: bool =
         select(func.coalesce(func.sum(BillingGrant.remaining), 0))
         .join(BillingEntry, BillingEntry.id == BillingGrant.entry_id)
         .outerjoin(correction, correction.related_entry_id == BillingEntry.id)
-        .where(BillingEntry.account_id == account_id, BillingEntry.expires_at > now, correction.id.is_(None))
+        .where(BillingEntry.account_id == account_id, correction.id.is_(None))
     )
     if manual_only:
-        query = query.where(_manual_grant_filter())
+        query = query.where(_owner_grant_filter(), or_(BillingEntry.expires_at > now, BillingEntry.expires_at.is_(None)))
+    else:
+        query = query.where(BillingEntry.expires_at > now)
     return int(db.execute(query).scalar_one())
 
 
@@ -219,15 +243,21 @@ def _entry_view(
             status = "reversed"
         elif child_kind == "reassigned_out":
             status = "reassigned"
-        elif _utc(entry.expires_at) <= now:
+        elif entry.expires_at is not None and _utc(entry.expires_at) <= now:
             status = "expired"
         else:
             status = "active" if grant.remaining else "used"
     view: dict[str, Any] = {
         "id": entry.id, "kind": "credit" if entry.kind == "gift" and not owner else entry.kind,
         "tokens": entry.tokens, "status": status,
-        "created_at": _utc(entry.created_at).isoformat(), "expires_at": _utc(entry.expires_at).isoformat(),
+        "created_at": _utc(entry.created_at).isoformat(),
+        "expires_at": _utc(entry.expires_at).isoformat() if entry.expires_at is not None else None,
     }
+    if entry.campaign == WELCOME_CREDIT_CAMPAIGN:
+        view["kind"] = "welcome_credit"
+        if owner:
+            view["actor_id"] = entry.actor_id
+        return view
     if entry.campaign and entry.campaign.startswith(MANUAL_GRANT_PREFIX):
         if owner:
             view.update(kind="manual_grant", actor_id=entry.actor_id)
@@ -254,12 +284,16 @@ def _history(db: Session, account_id: int, now: datetime, *, owner: bool, manual
         .order_by(BillingEntry.id.desc())
     )
     if manual_only:
-        query = query.where(_manual_grant_filter())
+        query = query.where(_owner_grant_filter())
+    else:
+        query = query.where(BillingEntry.expires_at.is_not(None))
     rows = db.execute(query)
     return [_entry_view(entry, grant, child_kind, now, owner=owner) for entry, grant, child_kind in rows]
 
 
-def _snapshot(db: Session, user: User, *, owner: bool, manual_only: bool = False) -> dict[str, Any]:
+def _snapshot(
+    db: Session, user: User, *, owner: bool, manual_only: bool = False, auto_welcome: bool = False,
+) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
     result = {
         "balance": _balance(db, user.id, now, manual_only=manual_only),
@@ -267,8 +301,14 @@ def _snapshot(db: Session, user: User, *, owner: bool, manual_only: bool = False
     }
     if owner:
         result["account"] = _account(user)
-        if not manual_only:
+        if manual_only:
+            result["welcome_credit_issued"] = _welcome_credit(db, user.id) is not None
+            result["welcome_credit_eligible"] = _eligible_for_welcome_credit(user)
+        else:
             result["gift_defaults"] = GIFT_DEFAULTS
+    if auto_welcome:
+        decision = db.get(WelcomeCreditDecision, user.id)
+        result["welcome_credit_pending"] = decision is not None and decision.status == "pending"
     return result
 
 
@@ -283,7 +323,9 @@ def catalog() -> dict[str, Any]:
 @router.get("/me")
 @owner_grants_router.get("/me")
 def own_history(request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, Any]:
-    return _snapshot(db, user, owner=False, manual_only=request.app.state.settings.owner_token_grants_enabled)
+    settings = request.app.state.settings
+    return _snapshot(db, user, owner=False, manual_only=settings.owner_token_grants_enabled,
+                     auto_welcome=settings.auto_welcome_credit_enabled)
 
 
 @router.get("/admin/accounts/{account_id}")
@@ -291,7 +333,9 @@ def own_history(request: Request, db: Session = Depends(get_db), user: User = De
 def admin_history(
     account_id: int, request: Request, db: Session = Depends(get_db), _actor: User = Depends(_owner),
 ) -> dict[str, Any]:
-    return _snapshot(db, _user(db, account_id), owner=True, manual_only=request.app.state.settings.owner_token_grants_enabled)
+    settings = request.app.state.settings
+    return _snapshot(db, _user(db, account_id), owner=True, manual_only=settings.owner_token_grants_enabled,
+                     auto_welcome=settings.auto_welcome_credit_enabled)
 
 
 @dataclass
@@ -366,6 +410,8 @@ def _prepare(db: Session, action: Action, now: datetime, issued_at: datetime) ->
     if grant is None or _child(db, entry.id) is not None:
         _error(409, "grant_already_corrected")
     source = _user(db, entry.account_id)
+    if entry.expires_at is None:
+        _error(409, "grant_expiry_unavailable")
     expiry = _utc(entry.expires_at)
     spent = grant.issued - grant.remaining
     unused = grant.remaining if expiry > now else 0
@@ -408,13 +454,39 @@ def _record(db: Session, entry: BillingEntry) -> BillingEntry:
     return entry
 
 
+def _record_welcome_credit(db: Session, account_id: int, actor_id: int, now: datetime) -> BillingEntry:
+    return _record(db, BillingEntry(
+        kind="gift", account_id=account_id, actor_id=actor_id, tokens=WELCOME_CREDIT_TOKENS,
+        campaign=WELCOME_CREDIT_CAMPAIGN, created_at=now, expires_at=None,
+    ))
+
+
+@contextmanager
+def _owner_grant_write(db: Session) -> Iterator[None]:
+    try:
+        yield
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, detail={"code": "billing_write_conflict"}) from exc
+    except OperationalError as exc:
+        db.rollback()
+        if getattr(exc.orig, "sqlstate", None) in {"55P03", "40001", "40P01"} or str(exc.orig) in {
+            "database is locked", "database table is locked",
+        }:
+            raise HTTPException(409, detail={"code": "billing_write_conflict"}) from exc
+        raise
+
+
 @owner_grants_router.post("/admin/manual-grants")
 def issue_manual_grant(
     payload: ManualGrant, db: Session = Depends(get_db), actor: User = Depends(_owner),
 ) -> dict[str, Any]:
     request_id = str(payload.request_id)
     fingerprint = _fingerprint(["manual_grant", payload.model_dump(mode="json")])
-    try:
+    with _owner_grant_write(db):
         _lock_accounts(db, actor.id, payload.account_id)
         _require_current_owner(db, actor.id)
         existing = db.get(BillingRequest, request_id)
@@ -436,19 +508,32 @@ def issue_manual_grant(
         db.add(BillingRequest(request_id=request_id, actor_id=actor.id, fingerprint=fingerprint, response=result))
         db.commit()
         return result
-    except HTTPException:
-        db.rollback()
-        raise
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(409, detail={"code": "billing_write_conflict"}) from exc
-    except OperationalError as exc:
-        db.rollback()
-        if getattr(exc.orig, "sqlstate", None) in {"55P03", "40001", "40P01"} or str(exc.orig) in {
-            "database is locked", "database table is locked",
-        }:
-            raise HTTPException(409, detail={"code": "billing_write_conflict"}) from exc
-        raise
+
+
+@owner_grants_router.post("/admin/accounts/{account_id}/welcome-credit")
+def issue_welcome_credit(
+    account_id: int, db: Session = Depends(get_db), actor: User = Depends(_owner),
+) -> dict[str, Any]:
+    with _owner_grant_write(db):
+        _lock_accounts(db, actor.id, account_id)
+        _require_current_owner(db, actor.id)
+        recipient = _user(db, account_id)
+        if not _eligible_for_welcome_credit(recipient):
+            _error(409, "recipient_ineligible")
+        now = datetime.now(timezone.utc)
+        entry = _welcome_credit(db, recipient.id)
+        if entry is None:
+            entry = _record_welcome_credit(db, recipient.id, actor.id, now)
+        decision = db.get(WelcomeCreditDecision, recipient.id)
+        if decision is not None and decision.status in {"awaiting_verification", "pending"}:
+            decision.status = "manual_granted"
+            decision.decided_at = now
+        result = {
+            "entry": _entry_view(entry, db.get(BillingGrant, entry.id), None, now, owner=True),
+            "balance": _balance(db, recipient.id, now, manual_only=True),
+        }
+        db.commit()
+        return result
 
 
 def _apply(db: Session, action: Action, prepared: Prepared, actor_id: int, now: datetime) -> BillingEntry:

@@ -5,11 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.db.base import Base
+
+WELCOME_CREDIT_CAMPAIGN = "WelcomeCredit"
+WELCOME_CREDIT_TOKENS = 20
 
 
 class BillingEntry(Base):
@@ -33,6 +36,12 @@ class BillingEntry(Base):
         ),
         CheckConstraint("(kind = 'gift') = (campaign IS NOT NULL)", name="ck_billing_campaign"),
         CheckConstraint("(kind = 'usage') = (action IS NOT NULL)", name="ck_billing_usage_action"),
+        CheckConstraint(
+            f"(campaign IS NOT NULL AND campaign = '{WELCOME_CREDIT_CAMPAIGN}' AND kind = 'gift' "
+            f"AND tokens = {WELCOME_CREDIT_TOKENS} AND expires_at IS NULL) OR "
+            f"((campaign IS NULL OR campaign <> '{WELCOME_CREDIT_CAMPAIGN}') AND expires_at IS NOT NULL)",
+            name="ck_billing_welcome_credit",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -41,7 +50,7 @@ class BillingEntry(Base):
     actor_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     tokens: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     pack_id: Mapped[str | None] = mapped_column(String(24))
     campaign: Mapped[str | None] = mapped_column(String(100))
     related_entry_id: Mapped[int | None] = mapped_column(ForeignKey("billing_entries.id"))
@@ -88,3 +97,23 @@ class BillingSpend(Base):
     entry_id: Mapped[int] = mapped_column(ForeignKey("billing_entries.id"), unique=True)
     fingerprint: Mapped[str] = mapped_column(String(64))
     allocation: Mapped[list[dict[str, int]]] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+
+
+class WelcomeCreditDecision(Base):
+    """Signup eligibility, hold, and the IP-bound automatic issuance record."""
+
+    __tablename__ = "welcome_credit_decisions"
+    __table_args__ = (
+        CheckConstraint(
+            "(status = 'awaiting_verification' AND ip_key IS NULL AND decided_at IS NULL) OR "
+            "(status IN ('pending', 'manual_granted') AND ip_key IS NULL AND decided_at IS NOT NULL) OR "
+            "(status = 'auto_granted' AND decided_at IS NOT NULL)",
+            name="ck_welcome_credit_decision",
+        ),
+        Index("ix_welcome_credit_ip_window", "ip_key", "decided_at"),
+    )
+
+    account_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(24))
+    ip_key: Mapped[str | None] = mapped_column(String(64))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

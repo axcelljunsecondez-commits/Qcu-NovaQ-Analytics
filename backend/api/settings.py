@@ -127,6 +127,9 @@ class Settings:
             raise ValueError("NOVAQ_ENV must be development, test, integration, or production")
         self.local_billing_enabled = _bool("NOVAQ_LOCAL_BILLING_ENABLED", False)
         self.owner_token_grants_enabled = _bool("NOVAQ_OWNER_TOKEN_GRANTS_ENABLED", False)
+        self.auto_welcome_credit_enabled = _bool("NOVAQ_AUTO_WELCOME_CREDIT_ENABLED", False)
+        if self.auto_welcome_credit_enabled and not self.owner_token_grants_enabled:
+            raise ValueError("NOVAQ_AUTO_WELCOME_CREDIT_ENABLED requires NOVAQ_OWNER_TOKEN_GRANTS_ENABLED")
         if self.local_billing_enabled and self.owner_token_grants_enabled:
             raise ValueError("NOVAQ_LOCAL_BILLING_ENABLED and NOVAQ_OWNER_TOKEN_GRANTS_ENABLED are mutually exclusive")
         if self.local_billing_enabled and self.environment not in {"development", "test"}:
@@ -153,6 +156,23 @@ class Settings:
                     raise ValueError(f"{name} must encode 32 random bytes as base64url")
             if self.proxy_assertion_secret == self.proxy_assertion_previous_secret:
                 raise ValueError("Proxy assertion active and previous secrets must differ")
+        self.welcome_ip_hmac_key: bytes | None = None
+        if self.auto_welcome_credit_enabled:
+            if self.environment not in {"development", "test"} and self.proxy_mode != "pages_signed":
+                raise ValueError("Automatic welcome credit requires signed Pages ingress")
+            name = "NOVAQ_WELCOME_IP_HMAC_SECRET"
+            welcome_secret = env_value(name)
+            if not welcome_secret or len(welcome_secret) != 43:
+                raise ValueError(f"{name} must encode 32 random bytes as base64url")
+            try:
+                key = base64.urlsafe_b64decode(welcome_secret + "=")
+            except (ValueError, binascii.Error) as exc:
+                raise ValueError(f"{name} must encode 32 random bytes as base64url") from exc
+            if len(key) != 32 or base64.urlsafe_b64encode(key).decode().rstrip("=") != welcome_secret:
+                raise ValueError(f"{name} must encode 32 random bytes as base64url")
+            if welcome_secret in {self.proxy_assertion_secret, self.proxy_assertion_previous_secret}:
+                raise ValueError(f"{name} must differ from the proxy assertion secrets")
+            self.welcome_ip_hmac_key = key
 
         self.session_cookie_name = os.environ.get("SESSION_COOKIE_NAME", "novaq_session")
         self.csrf_cookie_name = os.environ.get("CSRF_COOKIE_NAME", "novaq_csrf")

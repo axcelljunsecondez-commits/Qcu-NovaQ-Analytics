@@ -24,7 +24,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.db import generation_guards
 from backend.db.base import Base
-from backend.db.billing_models import BillingEntry, BillingGrant, BillingRequest, BillingSpend
+from backend.db.billing_models import BillingEntry, BillingGrant, BillingRequest, BillingSpend, WelcomeCreditDecision
 
 
 def new_generation() -> str:
@@ -57,6 +57,7 @@ class User(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    welcome_credit_unsettled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     # Onboarding state
     onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False)
     operation_type: Mapped[str | None] = mapped_column(String(50), nullable=True)

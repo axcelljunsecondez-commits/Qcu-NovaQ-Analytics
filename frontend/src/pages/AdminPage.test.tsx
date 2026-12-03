@@ -98,6 +98,18 @@ function renderAdmin() {
 }
 
 describe('AdminPage', () => {
+  it('filters the user list to accounts awaiting welcome credit review', async () => {
+    meMock.mockResolvedValue({ user: users.users[0] })
+    listUsersMock.mockResolvedValue({ users: [users.users[0], { ...users.users[1], welcome_credit_pending: true }] })
+    renderAdmin()
+    const user = userEvent.setup()
+    const table = await screen.findByRole('table')
+    expect(within(table).getByText('Welcome credit pending')).toBeVisible()
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Status' }), 'welcome-pending')
+    expect(within(table).getByRole('rowheader', { name: 'c@d.e' })).toBeVisible()
+    expect(within(table).queryByRole('rowheader', { name: 'a@b.c' })).not.toBeInTheDocument()
+  })
+
   it('restores the exact receipt to its original account after confirmation', async () => {
     meMock.mockResolvedValue({ user: users.users[0] })
     const receipt = 'ab'.repeat(16)

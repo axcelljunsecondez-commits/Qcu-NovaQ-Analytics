@@ -30,6 +30,7 @@ interface Account { id: number; email: string }
 export interface TokenHistory {
   balance: number
   history: TokenEntry[]
+  welcome_credit_pending?: boolean
 }
 
 export type TokenAction =
@@ -71,7 +72,15 @@ export interface ManualTokenGrant {
 }
 
 export async function manualGrantAccount(id: number) {
-  return (await http.get<TokenHistory & { account: Account }>(`/billing/admin/accounts/${id}`)).data
+  return (await http.get<TokenHistory & {
+    account: Account
+    welcome_credit_eligible: boolean
+    welcome_credit_issued: boolean
+  }>(`/billing/admin/accounts/${id}`)).data
+}
+
+export async function addWelcomeCredit(accountId: number) {
+  return (await http.post<{ entry: TokenEntry; balance: number }>(`/billing/admin/accounts/${accountId}/welcome-credit`)).data
 }
 
 export async function addManualTokens(payload: ManualTokenGrant & { request_id: string }) {

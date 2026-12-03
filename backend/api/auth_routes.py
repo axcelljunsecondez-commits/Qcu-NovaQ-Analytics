@@ -16,6 +16,7 @@ from backend.api.auth_schemas import AuthConfigOut
 from backend.api.deps import get_current_user
 from backend.api.email_delivery import EmailDeliveryError, reset_email, verification_email
 from backend.api.google_auth import InvalidGoogleCredential
+from backend.api.welcome_credit import settle_verified_signup
 from backend.db.models import AuthChallenge, AuthIdentity, User
 from backend.db.session import get_db
 
@@ -125,6 +126,7 @@ def register(payload: RegistrationRequest, request: Request, db: Session = Depen
             password_hash=auth.hash_password(payload.password),
             role="analyst",
             active=True,
+            welcome_credit_unsettled=request.app.state.settings.auto_welcome_credit_enabled,
         )
         db.add(user)
         try:
@@ -178,6 +180,7 @@ def verify_email(payload: TokenRequest, request: Request, db: Session = Depends(
     if user is None:
         db.rollback()
         raise auth.AuthApiError(400, "invalid_or_expired_token", "This verification link is invalid, expired, or already used.")
+    first_verification = user.email_verified_at is None
     now = datetime.now(timezone.utc)
     user.email_verified_at = user.email_verified_at or now
     db.execute(
@@ -190,6 +193,7 @@ def verify_email(payload: TokenRequest, request: Request, db: Session = Depends(
         .values(consumed_at=now)
         .execution_options(synchronize_session=False)
     )
+    settle_verified_signup(db, request, user, allow_auto_issue=first_verification)
     db.commit()
     _security_event(request, "email_verification", outcome="success", user_id=user.id)
     return {"detail": "Email verified. You can now sign in."}
@@ -236,6 +240,7 @@ def login(payload: EmailPassword, request: Request, db: Session = Depends(get_db
     if user.email_verified_at is None:
         _security_event(request, "password_login", outcome="unverified", user_id=user.id)
         raise auth.AuthApiError(403, "email_not_verified", "Verify your email before signing in.")
+    settle_verified_signup(db, request, user)
     response = auth.session_response(db, user, request.app.state.settings)
     _security_event(request, "password_login", outcome="success", user_id=user.id)
     return response
@@ -328,6 +333,7 @@ def google_login(payload: GoogleCredential, request: Request, db: Session = Depe
             raise auth.AuthApiError(403, "account_inactive", "This account is inactive.")
         identity.last_login_at = datetime.now(timezone.utc)
         db.commit()
+        settle_verified_signup(db, request, user)
         response = auth.session_response(db, user, request.app.state.settings)
         _security_event(request, "google_login", outcome="success", user_id=user.id)
         return _google_response(response, request.app.state.settings)
@@ -336,6 +342,7 @@ def google_login(payload: GoogleCredential, request: Request, db: Session = Depe
     normalized = auth.normalize_email(email)
     authoritative = normalized.endswith("@gmail.com") or bool(claims.get("hd"))
     user = db.execute(select(User).where(User.email_normalized == normalized)).scalar_one_or_none()
+    first_verification = user is None or user.email_verified_at is None
     if user is not None:
         if not user.active:
             db.rollback()
@@ -357,6 +364,7 @@ def google_login(payload: GoogleCredential, request: Request, db: Session = Depe
                 password_hash=None,
                 role="analyst",
                 active=True,
+                welcome_credit_unsettled=request.app.state.settings.auto_welcome_credit_enabled,
             )
             db.add(user)
             db.flush()
@@ -369,6 +377,7 @@ def google_login(payload: GoogleCredential, request: Request, db: Session = Depe
                 last_login_at=datetime.now(timezone.utc),
             )
         )
+        settle_verified_signup(db, request, user, allow_auto_issue=first_verification)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -410,6 +419,7 @@ def google_login(payload: GoogleCredential, request: Request, db: Session = Depe
             raise auth.AuthApiError(409, "identity_already_linked", "Google identity is already linked.")
         if user is None or not user.active:
             raise auth.AuthApiError(403, "account_inactive", "This account is inactive.")
+        settle_verified_signup(db, request, user)
     db.refresh(user)
     response = auth.session_response(db, user, request.app.state.settings)
     _security_event(request, "google_login", outcome="success", user_id=user.id)

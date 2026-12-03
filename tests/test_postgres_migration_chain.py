@@ -17,7 +17,7 @@ from backend.db.models import AnalysisProject, Dataset, Job, Scenario, TrashRece
 from backend.operations.cleanup_trash import cleanup_batch
 
 
-@pytest.mark.parametrize("starting_revision", [None, "0001", "0002"])
+@pytest.mark.parametrize("starting_revision", [None, "0001", "0002", "0014_billing_spend_privacy"])
 def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monkeypatch):
     source = os.environ.get("NOVAQ_TEST_DATABASE_URL")
     if not source:
@@ -39,12 +39,23 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
             command.upgrade(config, starting_revision)
             target = create_engine(target_url)
             with target.begin() as connection:
-                connection.execute(
-                    text(
+                if starting_revision == "0014_billing_spend_privacy":
+                    connection.execute(text(
+                        "INSERT INTO users (id,email,password_hash,role,active,email_normalized,email_verified_at) "
+                        "VALUES (101,'owner@example.com','hash','admin',true,'owner@example.com',now()), "
+                        "(102,'analyst@example.com','hash','analyst',true,'analyst@example.com',now())"
+                    ))
+                    connection.execute(text(
+                        "INSERT INTO billing_entries "
+                        "(id,kind,account_id,actor_id,tokens,campaign,created_at,expires_at) "
+                        "VALUES (201,'gift',102,101,11,'ManualGrant:existing',now(),now() + interval '14 days')"
+                    ))
+                    connection.execute(text("INSERT INTO billing_grants (entry_id,issued,remaining) VALUES (201,11,8)"))
+                else:
+                    connection.execute(text(
                         "INSERT INTO users (id,email,password_hash,role,active) "
                         "VALUES (101,'owner@example.com','hash','analyst',true)"
-                    )
-                )
+                    ))
                 if starting_revision == "0001":
                     connection.execute(
                         text(
@@ -65,7 +76,7 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
         target = create_engine(target_url)
         with target.connect() as connection:
             assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0014_billing_spend_privacy"
+                "0016_auto_welcome_credit"
             )
             assert connection.execute(text(
                 "SELECT relrowsecurity FROM pg_class WHERE oid = 'public.trash_receipts'::regclass"
@@ -75,6 +86,13 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
                 "WHERE relname IN ('billing_entries', 'billing_grants', 'billing_requests', 'billing_spends')"
                 " AND relnamespace = 'public'::regnamespace AND relrowsecurity"
             )).scalar_one() == 4
+            assert connection.execute(text(
+                "SELECT relrowsecurity FROM pg_class WHERE oid = 'public.welcome_credit_decisions'::regclass"
+            )).scalar_one() is True
+            assert connection.execute(text("SELECT count(*) FROM welcome_credit_decisions")).scalar_one() == 0
+            assert connection.execute(text(
+                "SELECT count(*) FROM users WHERE welcome_credit_unsettled"
+            )).scalar_one() == 0
             if starting_revision == "0001":
                 row = connection.execute(
                     text(
@@ -94,8 +112,25 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
                 ).one()
                 assert verified[0] == "owner@example.com"
                 assert verified[1] is not None
+            if starting_revision == "0014_billing_spend_privacy":
+                assert connection.execute(text(
+                    "SELECT e.tokens,e.expires_at > now(),g.issued,g.remaining FROM billing_entries e "
+                    "JOIN billing_grants g ON g.entry_id=e.id WHERE e.id=201"
+                )).one() == (11, True, 11, 8)
         if starting_revision is None:
             _verify_scheduled_purge(target)
+        if starting_revision == "0014_billing_spend_privacy":
+            with target.begin() as connection:
+                connection.execute(text("UPDATE users SET welcome_credit_unsettled = true WHERE id=102"))
+            with pytest.raises(RuntimeError, match="Cannot discard unsettled welcome-credit eligibility"):
+                command.downgrade(config, "0015_welcome_token_credit")
+            with target.connect() as connection:
+                assert connection.execute(text(
+                    "SELECT welcome_credit_unsettled FROM users WHERE id=102"
+                )).scalar_one() is True
+                assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                    "0016_auto_welcome_credit"
+                )
         target.dispose()
     finally:
         with admin.connect() as connection:

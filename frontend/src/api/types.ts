@@ -319,6 +319,7 @@ export interface AdminUserOut {
   email_verified?: boolean
   has_password?: boolean
   auth_methods?: string[]
+  welcome_credit_pending?: boolean
 }
 
 export interface AuthConfig {

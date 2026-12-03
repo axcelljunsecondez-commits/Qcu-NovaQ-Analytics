@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { Link, useParams } from 'react-router-dom'
-import { addManualTokens, manualGrantAccount, type ManualTokenGrant } from '../api/localBilling'
+import { addManualTokens, addWelcomeCredit, manualGrantAccount, type ManualTokenGrant } from '../api/localBilling'
 import { useAuth } from '../auth/useAuth'
 import { TokenHistoryTable } from '../components/billing/TokenHistoryTable'
 import { ApiState } from '../components/ui/ApiState'
 import { finishTokenAttempt, tokenAttempt, tokenAttemptSlot } from '../lib/localBillingProtocol'
+
+type GrantReview = { kind: 'welcome' } | { kind: 'manual'; grant: ManualTokenGrant }
 
 export function OwnerTokenGrantPage() {
   const { accountId } = useParams()
@@ -20,11 +22,14 @@ function GrantEditor({ id }: { id: number }) {
   const queryClient = useQueryClient()
   const accountKey = ['manual-token-account', id]
   const account = useQuery({ queryKey: accountKey, queryFn: () => manualGrantAccount(id), retry: false, gcTime: 0 })
-  const [review, setReview] = useState<ManualTokenGrant | null>(null)
+  const [review, setReview] = useState<GrantReview | null>(null)
   const reviewHeading = useRef<HTMLHeadingElement>(null)
   const amount = useRef<HTMLInputElement>(null)
+  const welcomeButton = useRef<HTMLButtonElement>(null)
   const submit = useMutation({
-    mutationFn: async (grant: ManualTokenGrant) => {
+    mutationFn: async (change: GrantReview) => {
+      if (change.kind === 'welcome') return addWelcomeCredit(id)
+      const { grant } = change
       const slot = await tokenAttemptSlot(user?.id, '/billing/admin/manual-grants', grant)
       const requestId = tokenAttempt(slot)
       try {
@@ -41,9 +46,11 @@ function GrantEditor({ id }: { id: number }) {
       setReview(null)
       void queryClient.invalidateQueries({ queryKey: accountKey })
       void queryClient.invalidateQueries({ queryKey: ['my-tokens'] })
+      void queryClient.invalidateQueries({ queryKey: ['users'] })
     },
   })
   const data = account.data
+  const welcomeIssued = data?.welcome_credit_issued || submit.data?.entry?.kind === 'welcome_credit'
   const errorCode = (submit.error as { response?: { data?: { detail?: { code?: string } } } } | null)?.response?.data?.detail?.code
 
   useEffect(() => {
@@ -54,13 +61,14 @@ function GrantEditor({ id }: { id: number }) {
     event.preventDefault()
     const fields = new FormData(event.currentTarget)
     submit.reset()
-    setReview({ account_id: id, tokens: Number(fields.get('tokens')), expiry_days: Number(fields.get('expiry')) })
+    setReview({ kind: 'manual', grant: { account_id: id, tokens: Number(fields.get('tokens')), expiry_days: Number(fields.get('expiry')) } })
   }
 
   function cancelReview() {
+    const trigger = review?.kind === 'welcome' ? welcomeButton : amount
     setReview(null)
     submit.reset()
-    requestAnimationFrame(() => amount.current?.focus())
+    requestAnimationFrame(() => trigger.current?.focus())
   }
 
   return <div className="token-page">
@@ -70,12 +78,23 @@ function GrantEditor({ id }: { id: number }) {
     {account.isError && <ApiState.ErrorState />}
     {data && <>
       <p><strong>{data.account.email}</strong> · {t('token.balance', { count: data.balance })}</p>
+      {submit.isSuccess && <p className="alert alert-ok" role="status">{t('token.saved')}</p>}
+      {submit.isError && <p className="alert alert-error" role="alert">
+        {t(errorCode ? `token.error_${errorCode}` : 'token.error_failed', { defaultValue: t('token.error_failed') })}
+      </p>}
+      {(data.welcome_credit_eligible || welcomeIssued) && <section className="card" aria-labelledby="welcome-credit-heading">
+        <h2 id="welcome-credit-heading" className="card-title">{t('token.kind_welcome_credit')}</h2>
+        {welcomeIssued ? <p>{t('token.welcome_issued')}</p> : <>
+          {data.welcome_credit_pending && <p>{t('token.welcome_pending')}</p>}
+          <p>{t('token.welcome_terms')}</p>
+          <button type="button" ref={welcomeButton} className="btn-ghost" disabled={Boolean(review) || submit.isPending}
+            onClick={() => { submit.reset(); setReview({ kind: 'welcome' }) }}>
+            {t('token.welcome_review')}
+          </button>
+        </>}
+      </section>}
       <section className="card" aria-labelledby="grant-heading">
         <h2 id="grant-heading" className="card-title">{t('token.issue')}</h2>
-        {submit.isSuccess && <p className="alert alert-ok" role="status">{t('token.saved')}</p>}
-        {submit.isError && <p className="alert alert-error" role="alert">
-          {t(errorCode ? `token.error_${errorCode}` : 'token.error_failed', { defaultValue: t('token.error_failed') })}
-        </p>}
         <form onSubmit={reviewAmount}>
           <fieldset className="token-fields" disabled={Boolean(review) || submit.isPending}>
             <label className="form-field">{t('token.amount')}
@@ -89,17 +108,19 @@ function GrantEditor({ id }: { id: number }) {
             </div>
           </fieldset>
         </form>
-        {review && <section className="token-review" aria-labelledby="grant-review-heading">
-          <h3 id="grant-review-heading" ref={reviewHeading} tabIndex={-1}>{t('token.review')}</h3>
-          <p>{t('token.recipient', { email: data.account.email })}</p>
-          <p>{t('token.change', { count: review.tokens })} · {t('token.valid_days', { count: review.expiry_days })}</p>
-          <div className="form-row">
-            <button type="button" className="btn-ghost" disabled={submit.isPending} onClick={cancelReview}>{t('common.cancel')}</button>
-            <button type="button" className="btn-primary" disabled={submit.isPending}
-              onClick={() => submit.mutate(review)}>{t('token.confirm')}</button>
-          </div>
-        </section>}
       </section>
+      {review && <section className="token-review card" aria-labelledby="grant-review-heading">
+        <h3 id="grant-review-heading" ref={reviewHeading} tabIndex={-1}>{t('token.review')}</h3>
+        <p>{t('token.recipient', { email: data.account.email })}</p>
+        <p>{review.kind === 'welcome' ? t('token.welcome_terms') : <>
+          {t('token.change', { count: review.grant.tokens })} · {t('token.valid_days', { count: review.grant.expiry_days })}
+        </>}</p>
+        <div className="form-row">
+          <button type="button" className="btn-ghost" disabled={submit.isPending} onClick={cancelReview}>{t('common.cancel')}</button>
+          <button type="button" className="btn-primary" disabled={submit.isPending}
+            onClick={() => submit.mutate(review)}>{t('token.confirm')}</button>
+        </div>
+      </section>}
       <section className="card" aria-labelledby="manual-token-history">
         <h2 id="manual-token-history" className="card-title">{t('token.history')}</h2>
         <TokenHistoryTable entries={data.history} />
