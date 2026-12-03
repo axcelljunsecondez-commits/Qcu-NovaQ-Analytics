@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from backend.api import auth
 from backend.api.deps import require_role, user_rate_limit
+from backend.db.billing_models import WelcomeCreditDecision
 from backend.db.models import User
 from backend.db.session import get_db
 
@@ -85,10 +86,19 @@ def create_user(
 
 @router.get("", response_model=dict)
 def list_users(
+    request: Request,
     db: Session = Depends(get_db),
     _admin: User = Depends(require_role("admin")),
 ) -> dict:
     users = db.execute(select(User).order_by(User.id)).scalars().all()
+    if request.app.state.settings.auto_welcome_credit_enabled:
+        pending_ids = set(db.scalars(
+            select(WelcomeCreditDecision.account_id).where(WelcomeCreditDecision.status == "pending")
+        ))
+        return {"users": [
+            {**UserOut.from_user(user).model_dump(), "welcome_credit_pending": user.id in pending_ids}
+            for user in users
+        ]}
     return {"users": [UserOut.from_user(u).model_dump() for u in users]}
 
 

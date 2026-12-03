@@ -11,13 +11,14 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.exc import IntegrityError
 
 from backend.api import billing
 from backend.api.email_delivery import FakeEmailSender
 from backend.api.main import create_app
 from backend.api.settings import Settings
 from backend.api.trash import purge_expired_trash
-from backend.db.billing_models import BillingEntry, BillingGrant, BillingSpend
+from backend.db.billing_models import WELCOME_CREDIT_CAMPAIGN, BillingEntry, BillingGrant, BillingSpend
 from backend.db.models import AnalysisProject, Dataset, Job, Scenario, TrashReceipt, User
 from backend.db.workspace_session import WorkspaceSession
 from tests.helpers import clear_cookies, create_user, csrf_header, login
@@ -169,7 +170,10 @@ def test_owner_grants_mode_is_production_capable_and_keeps_analyses_free(db_engi
     changed = owner.post(endpoint, json={**payload, "tokens": 74}, headers=csrf_header(owner))
     assert _code(changed, 409) == "request_id_reused"
     admin = owner.get(f"/billing/admin/accounts/{customer.id}").json()
-    assert admin == {"balance": 73, "account": {"id": customer.id, "email": CUSTOMER}, "history": [grant]}
+    assert admin == {
+        "balance": 73, "account": {"id": customer.id, "email": CUSTOMER}, "history": [grant],
+        "welcome_credit_issued": False, "welcome_credit_eligible": True,
+    }
 
     own = analyst.get("/billing/me")
     assert own.headers["cache-control"] == "private, no-store"
@@ -184,6 +188,83 @@ def test_owner_grants_mode_is_production_capable_and_keeps_analyses_free(db_engi
     expired = analyst.get("/billing/me").json()
     assert expired["balance"] == 0
     assert expired["history"][0]["status"] == "expired"
+
+
+def test_owner_grants_welcome_credit_is_once_verified_and_does_not_expire(db_engine, monkeypatch):
+    monkeypatch.setenv("NOVAQ_ENV", "test")
+    monkeypatch.setenv("NOVAQ_OWNER_TOKEN_GRANTS_ENABLED", "1")
+    app = create_app(engine=db_engine, settings=Settings(), email_sender=FakeEmailSender())
+
+    def client_for(email):
+        client = TestClient(app)
+        assert login(client, email, PASSWORD) == 200
+        return client
+
+    def endpoint(account_id):
+        return f"/billing/admin/accounts/{account_id}/welcome-credit"
+
+    owner_account = create_user(db_engine, OWNER, PASSWORD, role="admin")
+    analyst_account = create_user(db_engine, CUSTOMER, PASSWORD)
+    other = create_user(db_engine, OTHER, PASSWORD)
+    blocked = create_user(db_engine, "blocked@example.com", None, active=False)
+    unverified = create_user(db_engine, "unverified@example.com", None, verified=False)
+    owner, analyst, other_client = (client_for(email) for email in (OWNER, CUSTOMER, OTHER))
+    path = endpoint(analyst_account.id)
+    assert analyst.get("/billing/me").json() == {"balance": 0, "history": []}
+    assert TestClient(app).post(path).status_code == 401
+    assert owner.post(path).status_code == 403
+    assert analyst.post(path, headers=csrf_header(analyst)).status_code == 403
+    for account in (owner_account, blocked, unverified):
+        response = owner.post(endpoint(account.id), headers=csrf_header(owner))
+        assert _code(response, 409) == "recipient_ineligible"
+        snapshot = owner.get(f"/billing/admin/accounts/{account.id}").json()
+        assert snapshot["welcome_credit_eligible"] is False
+
+    second_tab = client_for(OWNER)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_future = pool.submit(owner.post, path, headers=csrf_header(owner))
+        second_future = pool.submit(second_tab.post, path, headers=csrf_header(second_tab))
+        first, second = first_future.result(), second_future.result()
+    assert first.status_code == second.status_code == 200, (first.text, second.text)
+    assert first.json() == second.json()
+    assert first.headers["cache-control"] == "private, no-store"
+    result = first.json()
+    entry = result["entry"]
+    assert result["balance"] == 20
+    assert entry == {
+        "id": entry["id"], "kind": "welcome_credit", "tokens": 20, "status": "active",
+        "created_at": entry["created_at"], "expires_at": None, "actor_id": owner_account.id,
+    }
+    snapshot = owner.get(f"/billing/admin/accounts/{analyst_account.id}").json()
+    assert snapshot["welcome_credit_eligible"] is True
+    assert snapshot["welcome_credit_issued"] is True
+    assert snapshot["history"] == [entry]
+    assert other_client.get("/billing/me").json() == {"balance": 0, "history": []}
+
+    now = datetime.now(timezone.utc)
+    extra = owner.post("/billing/admin/manual-grants", headers=csrf_header(owner), json={
+        "account_id": analyst_account.id, "tokens": 11, "expiry_days": 5, "request_id": str(uuid4()),
+    })
+    assert extra.status_code == 200, extra.text
+    assert owner.post(path, headers=csrf_header(owner)).json() == {"entry": entry, "balance": 31}
+    with WorkspaceSession(db_engine) as db:
+        assert db.get(BillingGrant, entry["id"]).remaining == 20
+        db.get(BillingEntry, extra.json()["entry"]["id"]).expires_at = now - timedelta(seconds=1)
+        db.commit()
+    history = analyst.get("/billing/me").json()
+    assert history["balance"] == 20
+    assert history["history"][0]["status"] == "expired"
+    assert history["history"][1] == {key: value for key, value in entry.items() if key != "actor_id"}
+
+    monkeypatch.setenv("NOVAQ_OWNER_TOKEN_GRANTS_ENABLED", "0")
+    monkeypatch.setenv("NOVAQ_LOCAL_BILLING_ENABLED", "1")
+    demo = create_app(engine=db_engine, settings=Settings(), email_sender=FakeEmailSender())
+    demo_analyst = TestClient(demo)
+    assert login(demo_analyst, CUSTOMER, PASSWORD) == 200
+    assert demo_analyst.post(endpoint(other.id), headers=csrf_header(demo_analyst)).status_code == 404
+    demo_snapshot = demo_analyst.get("/billing/me").json()
+    assert demo_snapshot["balance"] == 0
+    assert {record["kind"] for record in demo_snapshot["history"]} == {"credit"}
 
 
 def test_shared_analysis_charges_twenty_and_retains_debit_identity_through_purge(
@@ -503,6 +584,13 @@ def test_concurrent_retries_only_issue_one_grant(enabled_api, billing_accounts, 
         assert len(db.scalars(select(BillingGrant)).all()) == 2
 
 
+def _insert_pre_welcome_user(db, email, role):
+    return db.execute(text(
+        "INSERT INTO users (email, email_normalized, role, active) "
+        "VALUES (:email, :email, :role, true) RETURNING id"
+    ), {"email": email, "role": role}).scalar_one()
+
+
 def test_migration_preserves_workspace_and_trash_from_released_head(tmp_path, monkeypatch):
     url = f"sqlite:///{(tmp_path / 'migration-test.db').as_posix()}"
     monkeypatch.setenv("DATABASE_URL", url)
@@ -511,26 +599,24 @@ def test_migration_preserves_workspace_and_trash_from_released_head(tmp_path, mo
     engine = create_engine(url)
     try:
         with WorkspaceSession(engine, expire_on_commit=False) as db:
-            owner = User(email=OWNER, email_normalized=OWNER, role="admin")
-            db.add(owner)
-            db.flush()
-            analysis = AnalysisProject(user_id=owner.id, name="Existing analysis")
+            owner_id = _insert_pre_welcome_user(db, OWNER, "admin")
+            analysis = AnalysisProject(user_id=owner_id, name="Existing analysis")
             db.add(analysis)
             db.flush()
             dataset = Dataset(
-                user_id=owner.id, analysis_id=analysis.id, name="Existing data",
+                user_id=owner_id, analysis_id=analysis.id, name="Existing data",
                 source_filename="original.csv", source_format="csv",
             )
             db.add(dataset)
             db.flush()
             receipt = TrashReceipt(
-                kind="dataset", owner_id=owner.id, target_id=dataset.id,
+                kind="dataset", owner_id=owner_id, target_id=dataset.id,
                 target_generation=dataset.generation, expires_at=datetime.now(timezone.utc) + timedelta(days=1),
             )
             db.add(receipt)
             db.flush()
             dataset.trash_receipt = receipt.receipt
-            owner_id, analysis_id, dataset_id, receipt_id = owner.id, analysis.id, dataset.id, receipt.receipt
+            analysis_id, dataset_id, receipt_id = analysis.id, dataset.id, receipt.receipt
             db.commit()
 
         command.upgrade(config, "head")
@@ -568,17 +654,15 @@ def test_migration_removes_existing_replay_payload_and_preserves_debit(tmp_path,
     key = str(uuid4())
     try:
         with WorkspaceSession(engine) as db:
-            owner = User(email=OWNER, email_normalized=OWNER, role="admin")
-            db.add(owner)
-            db.flush()
+            owner_id = _insert_pre_welcome_user(db, OWNER, "admin")
             now = datetime.now(timezone.utc)
             debit = BillingEntry(
-                kind="usage", action="run_checks", tokens=-8, account_id=owner.id, actor_id=owner.id,
+                kind="usage", action="run_checks", tokens=-8, account_id=owner_id, actor_id=owner_id,
                 created_at=now, expires_at=now,
             )
             db.add(debit)
             db.flush()
-            owner_id, debit_id = owner.id, debit.id
+            debit_id = debit.id
             db.execute(text(
                 "INSERT INTO billing_spends "
                 "(account_id, request_id, entry_id, fingerprint, allocation, status_code, response_zlib) "
@@ -594,5 +678,56 @@ def test_migration_removes_existing_replay_payload_and_preserves_debit(tmp_path,
             assert db.get(BillingEntry, debit_id).tokens == -8
         with pytest.raises(RuntimeError, match="with settled billing requests"):
             command.downgrade(config, "0013_local_billing")
+    finally:
+        engine.dispose()
+
+
+def test_welcome_migration_preserves_expiring_grants_and_enforces_permanent_credit(tmp_path, monkeypatch):
+    url = f"sqlite:///{(tmp_path / 'welcome-credit.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config("alembic.ini")
+    command.upgrade(config, "0014_billing_spend_privacy")
+    engine = create_engine(url)
+    now = datetime.now(timezone.utc)
+    expiry = now + timedelta(days=14)
+    try:
+        with WorkspaceSession(engine) as db:
+            owner_id = _insert_pre_welcome_user(db, OWNER, "admin")
+            analyst_id = _insert_pre_welcome_user(db, CUSTOMER, "analyst")
+            values = {"account_id": analyst_id, "actor_id": owner_id, "created_at": now}
+            extra = billing._record(db, BillingEntry(
+                kind="gift", tokens=11, campaign="ManualGrant:existing", expires_at=expiry, **values,
+            ))
+            extra_id = extra.id
+            db.commit()
+
+        command.upgrade(config, "head")
+        with WorkspaceSession(engine) as db:
+            existing = db.get(BillingEntry, extra_id)
+            assert existing.expires_at.replace(tzinfo=timezone.utc) == expiry
+            assert db.get(BillingGrant, extra_id).remaining == 11
+            for invalid in (
+                {"kind": "gift", "tokens": 20, "campaign": "manual", "expires_at": None},
+                {"kind": "reversal", "tokens": 20, "campaign": None, "expires_at": None},
+                {"kind": "gift", "tokens": 21, "campaign": WELCOME_CREDIT_CAMPAIGN, "expires_at": None},
+                {"kind": "gift", "tokens": 20, "campaign": WELCOME_CREDIT_CAMPAIGN, "expires_at": expiry},
+            ):
+                db.add(BillingEntry(**invalid, **values))
+                with pytest.raises(IntegrityError, match="ck_billing_welcome_credit"):
+                    db.flush()
+                db.rollback()
+            welcome = {"kind": "gift", "tokens": 20, "campaign": WELCOME_CREDIT_CAMPAIGN, "expires_at": None}
+            recorded = billing._record(db, BillingEntry(**welcome, **values))
+            welcome_id = recorded.id
+            db.commit()
+            db.add(BillingEntry(**welcome, **values))
+            with pytest.raises(IntegrityError, match="UNIQUE constraint failed"):
+                db.flush()
+            db.rollback()
+        with pytest.raises(RuntimeError, match="after credits have been issued"):
+            command.downgrade(config, "0014_billing_spend_privacy")
+        with WorkspaceSession(engine) as db:
+            assert db.get(BillingEntry, welcome_id).expires_at is None
+            assert db.get(BillingGrant, welcome_id).remaining == 20
     finally:
         engine.dispose()

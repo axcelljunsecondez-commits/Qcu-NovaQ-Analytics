@@ -70,7 +70,10 @@ def test_single_admin_migration_refuses_to_choose_between_existing_admins(tmp_pa
     try:
         with Session(engine) as db:
             for email in ("first@example.com", "second@example.com"):
-                db.add(User(email=email, email_normalized=email, role="admin"))
+                db.execute(text(
+                    "INSERT INTO users (email, email_normalized, role, active) "
+                    "VALUES (:email, :email, 'admin', true)"
+                ), {"email": email})
             db.commit()
         with pytest.raises(RuntimeError, match="Multiple admin accounts exist"):
             command.upgrade(cfg, "head")

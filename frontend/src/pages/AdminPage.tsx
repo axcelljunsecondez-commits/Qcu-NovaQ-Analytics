@@ -130,7 +130,7 @@ export function AdminPage() {
   const [banner, setBanner] = useState<string | null>(null)
   const [inlineErrors, setInlineErrors] = useState<string[]>([])
   const [search, setSearch] = useState({ value: '', exact: false })
-  const [blockedOnly, setBlockedOnly] = useState(false)
+  const [userFilter, setUserFilter] = useState('all')
   const [page, setPage] = useState(0)
   const [pageChanges, setPageChanges] = useState(0)
   const [suggestionsOpen, setSuggestionsOpen] = useState(false)
@@ -192,7 +192,7 @@ export function AdminPage() {
 
   function handleToggle(id: number, current: boolean, trigger: HTMLButtonElement) {
     const next = !current
-    const mayRemoveFocus = blockedOnly && next && document.activeElement === trigger
+    const mayRemoveFocus = userFilter === 'blocked' && next && document.activeElement === trigger
     if (window.confirm(next ? t('admin.confirm_activate') : t('admin.confirm_deactivate'))) {
       unblockTrigger.current = mayRemoveFocus ? trigger : null
       toggleMutation.mutate({ id, active: next })
@@ -203,13 +203,15 @@ export function AdminPage() {
   const query = search.value.trim().toLowerCase()
   const matchingUsers = users.filter((user) => {
     const email = user.email.toLowerCase()
-    return (!blockedOnly || !user.active) && (search.exact ? email === query : email.includes(query))
+    if (userFilter === 'blocked' && user.active) return false
+    if (userFilter === 'welcome-pending' && !user.welcome_credit_pending) return false
+    return search.exact ? email === query : email.includes(query)
   })
   const pageCount = Math.ceil(matchingUsers.length / usersPerPage)
   const currentPage = Math.min(page, Math.max(0, pageCount - 1))
   const tableBody = useContentEntrance<HTMLTableSectionElement>(String(pageChanges), undefined, {
     animateInitial: false,
-    contentKey: JSON.stringify([currentPage, search.value, search.exact, blockedOnly]),
+    contentKey: JSON.stringify([currentPage, search.value, search.exact, userFilter]),
     fadeOnly: true,
   })
   // A refetch can remove the last page of blocked accounts after an unblock.
@@ -333,10 +335,12 @@ export function AdminPage() {
               </div>
               <div className="form-field">
                 <label htmlFor="admin-users-status">{t('admin.active')}</label>
-                <select id="admin-users-status" ref={statusFilter} value={blockedOnly ? 'blocked' : 'all'}
-                  onChange={(event) => { setBlockedOnly(event.target.value === 'blocked'); setPage(0) }}>
+                <select id="admin-users-status" ref={statusFilter} value={userFilter}
+                  onChange={(event) => { setUserFilter(event.target.value); setPage(0) }}>
                   <option value="all">{t('admin.status_all')}</option>
                   <option value="blocked">{t('admin.status_inactive')}</option>
+                  {(userFilter === 'welcome-pending' || users.some((user) => user.welcome_credit_pending)) &&
+                    <option value="welcome-pending">{t('token.welcome_pending')}</option>}
                 </select>
               </div>
             </div>
@@ -364,6 +368,7 @@ export function AdminPage() {
                       <span className={`badge ${u.active ? 'badge-ok' : 'badge-bad'}`}>
                         {u.active ? t('admin.status_active') : t('admin.status_inactive')}
                       </span>
+                      {u.welcome_credit_pending && <div className="text-secondary">{t('token.welcome_pending')}</div>}
                     </td>
                     <td>{new Date(u.created_at).toLocaleDateString()}</td>
                     <td>

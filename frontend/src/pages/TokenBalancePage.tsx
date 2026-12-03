@@ -25,6 +25,7 @@ export function TokenBalancePage() {
       {tokens.isError && <ApiState.ErrorState />}
       {tokens.data && <>
         <p role="status"><strong>{t('token.balance', { count: tokens.data.balance })}</strong></p>
+        {ownerTokenGrantsVisible && tokens.data.welcome_credit_pending && <p>{t('token.your_welcome_pending')}</p>}
         <section className="card" aria-labelledby="token-history">
           <h2 className="card-title" id="token-history">{t('token.history')}</h2>
           <TokenHistoryTable entries={tokens.data.history} />
