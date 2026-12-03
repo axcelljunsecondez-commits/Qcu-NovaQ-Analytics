@@ -3,12 +3,14 @@ import { createBrowserRouter, Navigate, Outlet, useLocation, useParams } from 'r
 import { AuthProvider } from './auth/AuthProvider'
 import { RequireAuth } from './auth/RequireAuth'
 import { RequireRole } from './auth/RequireRole'
-import { useAuth } from './auth/useAuth'
 import { AppLayout } from './components/layout/AppLayout'
 import { PublicShell } from './components/layout/PublicShell'
 import { AnalysisWorkspace } from './components/analysis/AnalysisWorkspace'
 import { ApiState } from './components/ui/ApiState'
 import { localBillingVisible, ownerTokenGrantsVisible, tokenBalanceVisible } from './api/localBilling'
+import { settingsSections } from './components/layout/navigation'
+import { isHelpTopic } from './lib/helpGuides'
+import { NotFoundPage } from './pages/NotFoundPage'
 
 // oxlint-disable react/only-export-components -- router module intentionally owns lazy route components and router config
 const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })))
@@ -38,6 +40,7 @@ const TokenBalancePage = lazy(() => import('./pages/TokenBalancePage').then((m) 
 const AdminTokensPage = lazy(() => import('./pages/AdminTokensPage').then((m) => ({ default: m.AdminTokensPage })))
 const OwnerTokenGrantPage = lazy(() => import('./pages/OwnerTokenGrantPage').then((m) => ({ default: m.OwnerTokenGrantPage })))
 const ContactPage = lazy(() => import('./pages/ContactPage').then((m) => ({ default: m.ContactPage })))
+const PolicyPage = lazy(() => import('./pages/PolicyPage').then((m) => ({ default: m.PolicyPage })))
 
 // oxlint-disable-next-line react/only-export-components -- router module intentionally mixes layout components with the router constant
 function RootLayout() {
@@ -50,12 +53,10 @@ function RootLayout() {
   )
 }
 
-// Unknown paths: signed-in users go to My analyses, everyone else to the public Home page.
 // oxlint-disable-next-line react/only-export-components -- router module intentionally mixes layout components with the router constant
-function UnknownRoute() {
-  const { user, isLoading } = useAuth()
-  if (isLoading) return <ApiState.Loading />
-  return <Navigate to={user ? '/analyses' : '/'} replace />
+function HelpTopicRoute() {
+  const { topic } = useParams()
+  return isHelpTopic(topic) ? <HelpPage /> : <NotFoundPage />
 }
 
 // Redirects within the app and keeps the query and hash (deep links survive renames).
@@ -109,10 +110,13 @@ export function createAppRouter() {
           element: <PublicShell />,
           children: [
             { path: '/help', element: <HelpPage /> },
-            { path: '/help/:topic', element: <HelpPage /> },
+            { path: '/help/:topic', element: <HelpTopicRoute /> },
             { path: '/calculator', element: <QuickCalculatorPage /> },
+            { path: '/privacy', element: <PolicyPage policy="privacy" /> },
+            { path: '/terms', element: <PolicyPage policy="terms" /> },
             ...(localBillingVisible ? [{ path: '/pricing', element: <TokenPricingPage /> }] : []),
             ...(ownerTokenGrantsVisible ? [{ path: '/contact', element: <ContactPage /> }] : []),
+            { path: '*', element: <NotFoundPage /> },
           ],
         },
         {
@@ -154,7 +158,9 @@ export function createAppRouter() {
                 { path: '/tools/calculator', element: <QuickCalculatorPage /> },
                 ...(tokenBalanceVisible ? [{ path: '/tokens', element: <TokenBalancePage /> }] : []),
                 { path: '/settings', element: <Navigate to="/settings/account" replace /> },
-                { path: '/settings/:section', element: <SettingsPage /> },
+                ...settingsSections.filter((section) => section !== 'users').map((section) => ({
+                  path: `/settings/${section}`, element: <SettingsPage section={section} />,
+                })),
                 {
                   path: '/settings/users',
                   element: <RequireRole role="admin" />,
@@ -175,10 +181,6 @@ export function createAppRouter() {
               ],
             },
           ],
-        },
-        {
-          path: '*',
-          element: <UnknownRoute />,
         },
       ],
     },

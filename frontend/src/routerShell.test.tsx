@@ -63,7 +63,6 @@ describe('compatibility redirects (spec §5)', () => {
     ['/analysis', '/tools/calculator'],
     ['/account', '/settings/account'],
     ['/settings', '/settings/account'],
-    ['/settings/unknown-section', '/settings/account'],
   ])('%s lands on %s', async (from, to) => {
     const router = renderAt(from)
     await waitFor(() => expect(router.state.location.pathname).toBe(to))
@@ -91,15 +90,40 @@ describe('compatibility redirects (spec §5)', () => {
 })
 
 describe('unknown paths', () => {
-  it('send a signed-in user to My analyses', async () => {
-    const router = renderAt('/no-such-page')
-    await waitFor(() => expect(router.state.location.pathname).toBe('/analyses'))
+  it('shows recovery links and keeps the signed-in visitor at the bad address', async () => {
+    const router = renderAt('/no-such-page?source=bookmark')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Page not found' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Go to My analyses' })).toHaveAttribute('href', '/analyses')
+    expect(screen.getByRole('link', { name: 'Go to homepage' })).toHaveAttribute('href', '/')
+    expect(router.state.location.pathname).toBe('/no-such-page')
+    expect(router.state.location.search).toBe('?source=bookmark')
   })
 
-  it('send a signed-out visitor to the public Home page', async () => {
+  it.each(['/no-such-page', '/settings/unknown-section', '/help/unknown-topic'])('shows the public 404 at %s', async (path) => {
     meMock.mockResolvedValue({ user: null })
-    const router = renderAt('/no-such-page')
-    await waitFor(() => expect(router.state.location.pathname).toBe('/'))
-    expect(await screen.findByRole('heading', { level: 1, name: /Smarter Staffing,.*Shorter Queues\./ })).toBeInTheDocument()
+    const router = renderAt(path)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Page not found' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Go to homepage' })).toHaveAttribute('href', '/')
+    expect(screen.getByRole('link', { name: 'Open Help' })).toHaveAttribute('href', '/help')
+    expect(router.state.location.pathname).toBe(path)
+  })
+})
+
+describe('public policy pages', () => {
+  it.each([
+    ['/privacy', 'Privacy Policy', 2, 'We store encrypted backup copies in Microsoft OneDrive.'],
+    ['/terms', 'Terms of Service', 1, 'Review the data, assumptions, and results before using them to make operational decisions.'],
+  ])('serves %s in English to a guest using Filipino', async (path, title, emailLinks, example) => {
+    meMock.mockResolvedValue({ user: null })
+    await testI18n().changeLanguage('tl')
+    const router = renderAt(path)
+    const article = await screen.findByRole('article', { name: title })
+    expect(article).toHaveAttribute('lang', 'en')
+    expect(article).toHaveTextContent('Axcell Jun Secondez')
+    expect(article).toHaveTextContent(example)
+    const contacts = screen.getAllByRole('link', { name: 'privacy@novaq.site' })
+    expect(contacts).toHaveLength(emailLinks)
+    contacts.forEach((link) => expect(link).toHaveAttribute('href', 'mailto:privacy@novaq.site'))
+    expect(router.state.location.pathname).toBe(path)
   })
 })

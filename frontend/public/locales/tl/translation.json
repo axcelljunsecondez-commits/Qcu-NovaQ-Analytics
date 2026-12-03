@@ -2306,5 +2306,12 @@
   "simulation.run_basis_per_date_baseline_breaks": "Iisang tuloy-tuloy na takbo bawat petsa · Kasama ang iskedyul ng pahinga sa Current",
   "simulation.current_breaks_help": "Ginagamit ng Current ang mga oras ng pahinga sa Data and setup. Mananatili ang mga customer sa sarili nilang linya at maaaring tapusin ang kasalukuyang serbisyo. Magpapatuloy lang ang bagong serbisyo kapag tapos na ang nakaiskedyul na pahinga. Para lang sa naka-save na iminungkahing plano ang mga na-optimize na oras.",
   "simulation.current_breaks_moved_warning": "May mga oras ng pahinga sa Setup na ito na inilipat ng naunang bersyon ng NovaQ, kaya maaaring hindi tugma sa na-upload mong file. I-upload muli ang file para magamit ang orihinal na oras ng pahinga.",
-  "charts.key_basis_baseline_breaks": "Magkaiba ang tuntunin ng Current at ng iminungkahing plano. Sa Current, nananatili ang mga customer sa sarili nilang linya at ginagamit ang na-upload mong oras ng pahinga. Sa iminungkahing plano, pinupunta ang mga bagong customer sa bukas na linya at ginagamit ang naka-save na pahinga ng plano."
+  "charts.key_basis_baseline_breaks": "Magkaiba ang tuntunin ng Current at ng iminungkahing plano. Sa Current, nananatili ang mga customer sa sarili nilang linya at ginagamit ang na-upload mong oras ng pahinga. Sa iminungkahing plano, pinupunta ang mga bagong customer sa bukas na linya at ginagamit ang naka-save na pahinga ng plano.",
+  "not_found.title": "Hindi makita ang pahina",
+  "not_found.description": "Suriin ang address o gamitin ang isa sa mga link sa ibaba.",
+  "not_found.home": "Pumunta sa homepage",
+  "not_found.help": "Buksan ang Help",
+  "policy.site_links": "Mga link ng site",
+  "policy.privacy": "Patakaran sa Privacy",
+  "policy.terms": "Mga Tuntunin ng Serbisyo"
 }

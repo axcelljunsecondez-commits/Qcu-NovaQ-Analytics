@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createAppRouter } from './router'
+import { HELP_GUIDES } from './lib/helpGuides'
 
 interface RouteLike {
   path?: string
@@ -36,6 +39,8 @@ describe('canonical route contract', () => {
       '/help',
       '/help/:topic',
       '/calculator',
+      '/privacy',
+      '/terms',
       '/dashboard',
       '/analyses',
       '/analyses/new',
@@ -61,10 +66,30 @@ describe('canonical route contract', () => {
       '/simulation/checks',
       '/tools/calculator',
       '/settings',
-      '/settings/:section',
+      '/settings/account',
+      '/settings/preferences',
+      '/settings/appearance',
+      '/settings/files',
       '/settings/users',
       '*',
     ]))
     expect(paths).not.toEqual(expect.arrayContaining(['/optimize', '/simulate', '/compare']))
+  })
+
+  it('rewrites only known Pages paths, with and without their trailing slash', () => {
+    const paths = routePaths(createAppRouter().routes as RouteLike[])
+      .filter((path) => !['/', '*', '/pricing', '/help/:topic'].includes(path))
+    const productionPaths = new Set([
+      ...paths,
+      ...HELP_GUIDES.map(({ topic }) => `/help/${topic}`),
+      '/contact',
+      '/tokens',
+      '/settings/users/:accountId/tokens',
+    ])
+    const expected = [...productionPaths].flatMap((path) => [path, `${path}/`])
+      .map((path) => `${path} / 200`).sort()
+    const rewrites = readFileSync(resolve('public/_redirects'), 'utf8')
+      .split(/\r?\n/).filter((line) => line && !line.startsWith('#')).sort()
+    expect(rewrites).toEqual(expected)
   })
 })

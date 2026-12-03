@@ -143,6 +143,9 @@ describe('sign-in intent (spec §7.2)', () => {
   it('Start → sign in with Google → New analysis', async () => {
     const router = renderAt('/login?next=%2Fanalyses%2Fnew')
     const user = userEvent.setup()
+    const links = within(await screen.findByRole('navigation', { name: 'Site links' }))
+    expect(links.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy')
+    expect(links.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms')
     await user.click(await screen.findByRole('button', { name: 'Test Google sign-in' }))
     await waitFor(() => expect(where(router)).toBe('/analyses/new'))
     expect(googleLoginMock).toHaveBeenCalledWith('credential')

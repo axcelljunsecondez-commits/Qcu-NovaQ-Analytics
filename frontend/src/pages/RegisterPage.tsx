@@ -8,7 +8,7 @@ import { rememberIntent } from '../auth/intent'
 import { LanguageSelect } from '../components/layout/LanguageSelect'
 
 export function RegisterPage() {
-  const contentRef = usePageContent<HTMLDivElement>()
+  const contentRef = usePageContent<HTMLDivElement>(undefined, { animate: false })
   const { t } = useTranslation()
   const [params] = useSearchParams()
   const resend = params.get('mode') === 'resend'
@@ -56,6 +56,10 @@ export function RegisterPage() {
           <button type="submit" className="btn-primary" aria-busy={submitting} disabled={submitting}>{t(resend ? 'auth.resend' : 'auth.register')}</button>
         </form>
       )}
+      {!resend && <nav className="login-auth-links" aria-label={t('policy.site_links')}>
+        <Link to="/privacy">{t('policy.privacy')}</Link>
+        <Link to="/terms">{t('policy.terms')}</Link>
+      </nav>}
       <Link to="/login">{t('auth.back_login')}</Link>
     </div></div>
   )

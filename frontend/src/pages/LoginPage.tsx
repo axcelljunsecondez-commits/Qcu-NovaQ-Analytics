@@ -18,7 +18,7 @@ function CheckIcon() {
 }
 
 export function LoginPage() {
-  const contentRef = usePageContent<HTMLDivElement>()
+  const contentRef = usePageContent<HTMLDivElement>(undefined, { animate: false })
   const { t } = useTranslation()
   const { login, isLoading, user } = useAuth()
   const navigate = useNavigate()
@@ -98,6 +98,10 @@ export function LoginPage() {
 
           {/* Like password sign-in, wait until the signed-in user is known before leaving this page. */}
           <GoogleSignInButton onSuccess={() => setLoginComplete(true)} />
+          <nav className="login-auth-links" aria-label={t('policy.site_links')}>
+            <Link to="/privacy">{t('policy.privacy')}</Link>
+            <Link to="/terms">{t('policy.terms')}</Link>
+          </nav>
           <div className="auth-divider"><span>{t('auth.or')}</span></div>
 
           <form onSubmit={handleSubmit}>

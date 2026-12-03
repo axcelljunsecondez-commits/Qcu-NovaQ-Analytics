@@ -68,8 +68,12 @@ export function HomePage() {
 
       <footer className="home-footer">
         <span>NovaQ v1.0</span>
-        {(ownerTokenGrantsVisible || localBillingVisible) &&
-          <Link to={ownerTokenGrantsVisible ? '/contact' : '/pricing#contact'}>{t('token.contact')}</Link>}
+        <nav className="btnrow" aria-label={t('policy.site_links')}>
+          {(ownerTokenGrantsVisible || localBillingVisible) &&
+            <Link to={ownerTokenGrantsVisible ? '/contact' : '/pricing#contact'}>{t('token.contact')}</Link>}
+          <Link to="/privacy">{t('policy.privacy')}</Link>
+          <Link to="/terms">{t('policy.terms')}</Link>
+        </nav>
       </footer>
     </div>
   )
