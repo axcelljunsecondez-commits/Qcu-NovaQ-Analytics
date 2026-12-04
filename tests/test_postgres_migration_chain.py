@@ -11,13 +11,16 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.db.models import AnalysisProject, Dataset, Job, Scenario, TrashReceipt, User
 from backend.operations.cleanup_trash import cleanup_batch
 
 
-@pytest.mark.parametrize("starting_revision", [None, "0001", "0002", "0014_billing_spend_privacy"])
+@pytest.mark.parametrize(
+    "starting_revision", [None, "0001", "0002", "0014_billing_spend_privacy", "0016_auto_welcome_credit"],
+)
 def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monkeypatch):
     source = os.environ.get("NOVAQ_TEST_DATABASE_URL")
     if not source:
@@ -39,7 +42,7 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
             command.upgrade(config, starting_revision)
             target = create_engine(target_url)
             with target.begin() as connection:
-                if starting_revision == "0014_billing_spend_privacy":
+                if starting_revision in {"0014_billing_spend_privacy", "0016_auto_welcome_credit"}:
                     connection.execute(text(
                         "INSERT INTO users (id,email,password_hash,role,active,email_normalized,email_verified_at) "
                         "VALUES (101,'owner@example.com','hash','admin',true,'owner@example.com',now()), "
@@ -76,7 +79,7 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
         target = create_engine(target_url)
         with target.connect() as connection:
             assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                "0016_auto_welcome_credit"
+                "0017_terms_acceptance"
             )
             assert connection.execute(text(
                 "SELECT relrowsecurity FROM pg_class WHERE oid = 'public.trash_receipts'::regclass"
@@ -112,7 +115,10 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
                 ).one()
                 assert verified[0] == "owner@example.com"
                 assert verified[1] is not None
-            if starting_revision == "0014_billing_spend_privacy":
+                assert connection.execute(text(
+                    "SELECT accepted_terms_version,terms_accepted_at FROM users WHERE id=101"
+                )).one() == (None, None)
+            if starting_revision in {"0014_billing_spend_privacy", "0016_auto_welcome_credit"}:
                 assert connection.execute(text(
                     "SELECT e.tokens,e.expires_at > now(),g.issued,g.remaining FROM billing_entries e "
                     "JOIN billing_grants g ON g.entry_id=e.id WHERE e.id=201"
@@ -129,8 +135,23 @@ def test_real_postgres_upgrade_paths_preserve_ownership(starting_revision, monke
                     "SELECT welcome_credit_unsettled FROM users WHERE id=102"
                 )).scalar_one() is True
                 assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
-                    "0016_auto_welcome_credit"
+                    "0017_terms_acceptance"
                 )
+        if starting_revision == "0016_auto_welcome_credit":
+            with pytest.raises(IntegrityError, match="ck_users_terms_acceptance_pair"):
+                with target.begin() as connection:
+                    connection.execute(text("UPDATE users SET terms_accepted_at = now() WHERE id=101"))
+            with target.begin() as connection:
+                connection.execute(text(
+                    "UPDATE users SET accepted_terms_version = '2026-12-03', terms_accepted_at = now() WHERE id=101"
+                ))
+            with pytest.raises(RuntimeError, match="Cannot discard recorded Terms acceptance"):
+                command.downgrade(config, "0016_auto_welcome_credit")
+            with target.connect() as connection:
+                assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == (
+                    "0017_terms_acceptance"
+                )
+                assert connection.scalar(text("SELECT accepted_terms_version FROM users WHERE id=101")) == "2026-12-03"
         target.dispose()
     finally:
         with admin.connect() as connection:

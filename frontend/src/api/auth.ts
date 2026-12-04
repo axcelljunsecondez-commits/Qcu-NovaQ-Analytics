@@ -19,8 +19,12 @@ export const logout = async (): Promise<unknown> => {
 export const authConfig = async (): Promise<AuthConfig> =>
   (await http.get<AuthConfig>('/auth/config')).data
 
-export const register = async (email: string, password: string): Promise<{ detail: string }> =>
-  (await http.post('/auth/register', { email, password })).data
+export const register = async (
+  email: string,
+  password: string,
+  acceptedTermsVersion: string,
+): Promise<{ detail: string }> =>
+  (await http.post('/auth/register', { email, password, accepted_terms_version: acceptedTermsVersion })).data
 
 export const resendVerification = async (email: string): Promise<{ detail: string }> =>
   (await http.post('/auth/resend-verification', { email })).data
@@ -40,8 +44,8 @@ export const resetPassword = async (
 export const googleNonce = async (): Promise<{ nonce: string }> =>
   (await http.post('/auth/google/nonce')).data
 
-export const googleLogin = async (credential: string): Promise<LoginResponse> =>
-  (await http.post<LoginResponse>('/auth/google', { credential })).data
+export const googleLogin = async (credential: string, acceptedTermsVersion?: string): Promise<LoginResponse> =>
+  (await http.post<LoginResponse>('/auth/google', { credential, accepted_terms_version: acceptedTermsVersion })).data
 
 export const linkGoogle = async (credential: string): Promise<{ detail: string; user: UserOut }> =>
   (await http.post('/account/auth-identities/google', { credential })).data

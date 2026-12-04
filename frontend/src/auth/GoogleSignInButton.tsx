@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { authConfig, googleNonce } from '../api/auth'
 import { useAuth } from './useAuth'
 import { apiErrorCode } from './fragmentToken'
+import { TermsCheckbox } from './TermsCheckbox'
+import { TERMS_VERSION } from './termsVersion'
 
 type GoogleCredentialResponse = { credential?: string }
 type GoogleAccounts = {
@@ -55,11 +57,13 @@ export function GoogleSignInButton({
   credentialRef.current = onCredential
   loginRef.current = loginWithGoogle
   const [error, setError] = useState<string | null>(null)
+  const [termsState, setTermsState] = useState<'initial' | 'required' | 'accepted' | 'stale'>('initial')
+  const canContinue = termsState === 'initial' || termsState === 'accepted'
   const config = useQuery({ queryKey: ['auth-config'], queryFn: authConfig, retry: false })
 
   useEffect(() => {
     let cancelled = false
-    if (!config.data?.google_sign_in_enabled || !config.data.google_client_id) return
+    if (!canContinue || !config.data?.google_sign_in_enabled || !config.data.google_client_id) return
     void (async () => {
       try {
         const { nonce } = await googleNonce()
@@ -69,19 +73,25 @@ export function GoogleSignInButton({
           client_id: config.data.google_client_id,
           nonce,
           callback: async (response: GoogleCredentialResponse) => {
-            if (!response.credential || submitting.current) return
+            if (cancelled || !response.credential || submitting.current) return
             submitting.current = true
             setError(null)
             try {
               if (credentialRef.current) await credentialRef.current(response.credential)
+              else if (termsState === 'accepted') await loginRef.current(response.credential, TERMS_VERSION)
               else await loginRef.current(response.credential)
               successRef.current?.()
             } catch (err) {
-              setError(
-                apiErrorCode(err) === 'account_link_required'
-                  ? t('auth.google_link_required')
-                  : t('auth.google_failed'),
-              )
+              if (cancelled) return
+              const code = apiErrorCode(err)
+              if (!credentialRef.current && code === 'terms_acceptance_required') {
+                setTermsState('required')
+              } else if (!credentialRef.current && code === 'terms_version_mismatch') {
+                setTermsState('stale')
+                setError(t('auth.terms_version_mismatch'))
+              } else {
+                setError(t(code === 'account_link_required' ? 'auth.google_link_required' : 'auth.google_failed'))
+              }
             } finally {
               submitting.current = false
             }
@@ -91,7 +101,7 @@ export function GoogleSignInButton({
         window.google.accounts.id.renderButton(container.current, {
           theme: 'outline',
           size: 'large',
-          width: 320,
+          width: Math.min(container.current.clientWidth || 320, 320),
           text: 'continue_with',
         })
       } catch {
@@ -101,13 +111,23 @@ export function GoogleSignInButton({
     return () => {
       cancelled = true
     }
-  }, [config.data, t])
+  }, [canContinue, config.data, t, termsState])
 
   if (!config.data?.google_sign_in_enabled) return null
   return (
     <div className="google-sign-in">
-      <div ref={container} aria-label={t('auth.continue_google')} />
-      {error && <div className="alert alert-error">{error}</div>}
+      {(termsState === 'required' || termsState === 'accepted') && (
+        <div className="google-terms-consent">
+          {termsState === 'required' && <p role="status">{t('auth.terms_required')}</p>}
+          <TermsCheckbox
+            checked={termsState === 'accepted'}
+            onChange={(accepted) => setTermsState(accepted ? 'accepted' : 'required')}
+            focusOnMount
+          />
+        </div>
+      )}
+      {canContinue && <div ref={container} aria-label={t('auth.continue_google')} />}
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
     </div>
   )
 }

@@ -25,6 +25,8 @@ router = APIRouter(tags=["authentication"])
 GENERIC_VERIFICATION = "If this address is eligible, verification instructions have been sent."
 GENERIC_RESET = "If this address is eligible, password reset instructions have been sent."
 INVALID_CREDENTIALS = "Invalid email or password."
+# Keep this version aligned with the Terms text and version in the frontend bundle.
+CURRENT_TERMS_VERSION = "2026-12-03"
 
 
 class EmailPassword(BaseModel):
@@ -35,6 +37,7 @@ class EmailPassword(BaseModel):
 class RegistrationRequest(BaseModel):
     email: EmailStr = Field(max_length=255)
     password: str = Field(min_length=8, max_length=128)
+    accepted_terms_version: str | None = Field(default=None, max_length=64)
 
 
 class EmailRequest(BaseModel):
@@ -51,6 +54,18 @@ class ResetRequest(TokenRequest):
 
 class GoogleCredential(BaseModel):
     credential: str = Field(min_length=20, max_length=16384)
+
+
+class GoogleSignInRequest(GoogleCredential):
+    accepted_terms_version: str | None = Field(default=None, max_length=64)
+
+
+def _require_current_terms(version: str | None) -> str:
+    if not version:
+        raise auth.AuthApiError(400, "terms_acceptance_required", "Accept the Terms of Service to create an account.")
+    if version != CURRENT_TERMS_VERSION:
+        raise auth.AuthApiError(400, "terms_version_mismatch", "Review and accept the current Terms of Service.")
+    return version
 
 
 def _request_id(request: Request) -> str:
@@ -115,6 +130,7 @@ def auth_config(request: Request) -> AuthConfigOut:
 
 @router.post("/auth/register")
 def register(payload: RegistrationRequest, request: Request, db: Session = Depends(get_db)) -> dict:
+    accepted_version = _require_current_terms(payload.accepted_terms_version)
     normalized = auth.normalize_email(str(payload.email))
     user = db.execute(select(User).where(User.email_normalized == normalized)).scalar_one_or_none()
     created = False
@@ -126,6 +142,8 @@ def register(payload: RegistrationRequest, request: Request, db: Session = Depen
             password_hash=auth.hash_password(payload.password),
             role="analyst",
             active=True,
+            accepted_terms_version=accepted_version,
+            terms_accepted_at=datetime.now(timezone.utc),
             welcome_credit_unsettled=request.app.state.settings.auto_welcome_credit_enabled,
         )
         db.add(user)
@@ -318,7 +336,7 @@ def _google_response(response: JSONResponse, settings) -> JSONResponse:
 
 
 @router.post("/auth/google")
-def google_login(payload: GoogleCredential, request: Request, db: Session = Depends(get_db)) -> JSONResponse:
+def google_login(payload: GoogleSignInRequest, request: Request, db: Session = Depends(get_db)) -> JSONResponse:
     claims = _google_claims(request, db, payload.credential)
     subject = str(claims["sub"])
     identity = db.execute(
@@ -357,13 +375,17 @@ def google_login(payload: GoogleCredential, request: Request, db: Session = Depe
         user.email_verified_at = user.email_verified_at or datetime.now(timezone.utc)
     try:
         if user is None:
+            accepted_version = _require_current_terms(payload.accepted_terms_version)
+            now = datetime.now(timezone.utc)
             user = User(
                 email=email.strip(),
                 email_normalized=normalized,
-                email_verified_at=datetime.now(timezone.utc),
+                email_verified_at=now,
                 password_hash=None,
                 role="analyst",
                 active=True,
+                accepted_terms_version=accepted_version,
+                terms_accepted_at=now,
                 welcome_credit_unsettled=request.app.state.settings.auto_welcome_credit_enabled,
             )
             db.add(user)

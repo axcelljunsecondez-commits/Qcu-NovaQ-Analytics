@@ -4,7 +4,10 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { register, resendVerification } from '../api/auth'
+import { apiErrorCode } from '../auth/fragmentToken'
 import { rememberIntent } from '../auth/intent'
+import { TermsCheckbox } from '../auth/TermsCheckbox'
+import { TERMS_VERSION } from '../auth/termsVersion'
 import { LanguageSelect } from '../components/layout/LanguageSelect'
 
 export function RegisterPage() {
@@ -18,6 +21,7 @@ export function RegisterPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [acceptedTerms, setAcceptedTerms] = useState(false)
   const [sent, setSent] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -29,13 +33,18 @@ export function RegisterPage() {
       setError(t('account.password_mismatch'))
       return
     }
+    if (!resend && !acceptedTerms) {
+      setError(t('auth.terms_required'))
+      return
+    }
     setSubmitting(true)
     try {
       if (resend) await resendVerification(email)
-      else await register(email, password)
+      else await register(email, password, TERMS_VERSION)
       setSent(true)
-    } catch {
-      setError(t('auth.registration_failed'))
+    } catch (err) {
+      const code = apiErrorCode(err)
+      setError(t(code === 'terms_version_mismatch' ? 'auth.terms_version_mismatch' : 'auth.registration_failed'))
     } finally {
       setSubmitting(false)
     }
@@ -51,14 +60,15 @@ export function RegisterPage() {
           {!resend && <>
             <div className="form-field"><label htmlFor="register-password">{t('login.password')}</label><input id="register-password" type="password" minLength={8} maxLength={128} value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="new-password" /></div>
             <div className="form-field"><label htmlFor="register-confirm">{t('auth.confirm_password')}</label><input id="register-confirm" type="password" minLength={8} maxLength={128} value={confirm} onChange={(e) => setConfirm(e.target.value)} required autoComplete="new-password" /></div>
+            <TermsCheckbox checked={acceptedTerms} onChange={setAcceptedTerms} required />
           </>}
-          {error && <div className="alert alert-error">{error}</div>}
+          {error && <div className="alert alert-error" role="alert">{error}</div>}
           <button type="submit" className="btn-primary" aria-busy={submitting} disabled={submitting}>{t(resend ? 'auth.resend' : 'auth.register')}</button>
         </form>
       )}
       {!resend && <nav className="login-auth-links" aria-label={t('policy.site_links')}>
         <Link to="/privacy">{t('policy.privacy')}</Link>
-        <Link to="/terms">{t('policy.terms')}</Link>
+        {sent && <Link to="/terms">{t('policy.terms')}</Link>}
       </nav>}
       <Link to="/login">{t('auth.back_login')}</Link>
     </div></div>

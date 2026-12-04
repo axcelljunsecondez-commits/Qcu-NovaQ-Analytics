@@ -46,6 +46,10 @@ class User(Base):
             postgresql_where=text("role = 'admin'"),
             sqlite_where=text("role = 'admin'"),
         ).ddl_if(dialect=("postgresql", "sqlite")),  # type: ignore[arg-type]
+        CheckConstraint(
+            "(accepted_terms_version IS NULL) = (terms_accepted_at IS NULL)",
+            name="ck_users_terms_acceptance_pair",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -57,6 +61,8 @@ class User(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    accepted_terms_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     welcome_credit_unsettled: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     # Onboarding state
     onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False)

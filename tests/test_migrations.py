@@ -9,6 +9,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 import backend.db.seed as seed_module
@@ -46,7 +47,7 @@ def test_upgrade_head_creates_all_tables(migrated_sqlite):
     for table in EXPECTED_TABLES:
         assert table in tables, f"missing table {table}"
     user_columns = {column["name"] for column in inspect(engine).get_columns("users")}
-    assert {"email_normalized", "email_verified_at"} <= user_columns
+    assert {"email_normalized", "email_verified_at", "accepted_terms_version", "terms_accepted_at"} <= user_columns
 
 
 def test_upgrade_head_is_idempotent(migrated_sqlite):
@@ -58,6 +59,42 @@ def test_upgrade_head_is_idempotent(migrated_sqlite):
     engine = create_engine(f"sqlite:///{migrated_sqlite.as_posix()}")
     tables = set(inspect(engine).get_table_names())
     assert set(EXPECTED_TABLES) <= tables
+
+
+def test_terms_migration_preserves_existing_users_and_refuses_to_erase_acceptance(tmp_path, monkeypatch):
+    db_url = f"sqlite:///{(tmp_path / 'terms-acceptance.db').as_posix()}"
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    cfg = Config(str(REPO_ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+    command.upgrade(cfg, "0016_auto_welcome_credit")
+    engine = create_engine(db_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO users (id,email,email_normalized,role,active,welcome_credit_unsettled) "
+                "VALUES (1,'existing@example.com','existing@example.com','admin',true,true)"
+            ))
+        command.upgrade(cfg, "head")
+        with engine.connect() as conn:
+            assert conn.execute(text(
+                "SELECT accepted_terms_version,terms_accepted_at,welcome_credit_unsettled FROM users WHERE id=1"
+            )).one() == (None, None, True)
+        for assignment in ("accepted_terms_version = '2026-12-03'", "terms_accepted_at = CURRENT_TIMESTAMP"):
+            with pytest.raises(IntegrityError, match="ck_users_terms_acceptance_pair"):
+                with engine.begin() as conn:
+                    conn.execute(text(f"UPDATE users SET {assignment} WHERE id=1"))
+        with engine.begin() as conn:
+            conn.execute(text(
+                "UPDATE users SET accepted_terms_version = '2026-12-03', terms_accepted_at = CURRENT_TIMESTAMP WHERE id=1"
+            ))
+        with pytest.raises(RuntimeError, match="Cannot discard recorded Terms acceptance"):
+            command.downgrade(cfg, "0016_auto_welcome_credit")
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0017_terms_acceptance"
+            assert conn.scalar(text("SELECT accepted_terms_version FROM users WHERE id=1")) == "2026-12-03"
+            assert conn.execute(text("PRAGMA foreign_key_check")).all() == []
+    finally:
+        engine.dispose()
 
 
 def test_single_admin_migration_refuses_to_choose_between_existing_admins(tmp_path, monkeypatch):
