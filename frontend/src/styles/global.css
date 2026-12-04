@@ -1062,7 +1062,44 @@ button.btn-good:hover {
 
 .google-sign-in {
   display: grid;
+  grid-template-columns: minmax(0, 320px);
   justify-content: center;
+}
+
+.google-terms-consent > p {
+  margin-block: 0 0.5rem;
+}
+
+.terms-consent {
+  display: grid;
+  gap: 0.25rem;
+  margin-block: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.terms-consent a {
+  color: var(--primary);
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.terms-consent-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.terms-consent input[type="checkbox"] {
+  flex: none;
+  inline-size: 1rem;
+  block-size: 1rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--primary);
 }
 
 .google-btn {

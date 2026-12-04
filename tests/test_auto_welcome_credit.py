@@ -23,7 +23,7 @@ from backend.db.workspace_session import WorkspaceSession
 from tests.helpers import create_user, csrf_header, login
 from tests.test_production_hardening import production_environment
 from tests.test_proxy_assertion import OTHER_SECRET, assertion
-from tests.test_saas_auth import _enable_google, _nonce, _token
+from tests.test_saas_auth import TERMS_VERSION, _enable_google, _nonce, _token
 
 PASSWORD = "welcome-test-password"
 OWNER = "owner@example.com"
@@ -45,7 +45,9 @@ def _client(app, ip=IP):
 
 
 def _signup(client, email):
-    response = client.post("/auth/register", json={"email": email, "password": PASSWORD})
+    response = client.post(
+        "/auth/register", json={"email": email, "password": PASSWORD, "accepted_terms_version": TERMS_VERSION},
+    )
     assert response.status_code == 200, response.text
     return _token(client.app.state.email_sender.messages[-1])
 
@@ -58,10 +60,13 @@ def _balance(client):
     return client.get("/billing/me").json()
 
 
-def _google_login(client, verifier, email, subject):
+def _google_login(client, verifier, email, subject, *, accepted=False):
     nonce = _nonce(client)
     verifier.claims = {"sub": subject, "email": email, "email_verified": True, "nonce": nonce}
-    return client.post("/auth/google", json={"credential": "synthetic-google-credential"})
+    payload = {"credential": "synthetic-google-credential"}
+    if accepted:
+        payload["accepted_terms_version"] = TERMS_VERSION
+    return client.post("/auth/google", json=payload)
 
 
 def test_automatic_welcome_requires_owner_mode_and_signed_ingress_for_production(monkeypatch):
@@ -85,8 +90,10 @@ def test_signed_ingress_uses_verified_ip_instead_of_socket_or_forwarding_headers
     app = create_app(engine=db_engine, settings=settings, email_sender=FakeEmailSender())
     client = TestClient(app, base_url="https://novaq.example", client=("192.0.2.10", 50000))
     path = "/auth/register"
-    response = client.post(path, headers=assertion("POST", path, "192.0.2.13", secret=OTHER_SECRET),
-                           json={"email": "signed-welcome@example.com", "password": PASSWORD})
+    response = client.post(
+        path, headers=assertion("POST", path, "192.0.2.13", secret=OTHER_SECRET),
+        json={"email": "signed-welcome@example.com", "password": PASSWORD, "accepted_terms_version": TERMS_VERSION},
+    )
     assert response.status_code == 200, response.text
     path = "/auth/verify-email"
     response = _verify(client, _token(app.state.email_sender.messages[-1]), headers={
@@ -140,7 +147,9 @@ def test_concurrent_ip_cap_rolling_window_and_owner_override(auto_app, db_engine
     assert owner.get(path).json()["welcome_credit_pending"] is True
     assert owner.post(path + "/welcome-credit").status_code == 403
     google = _client(auto_app)
-    google_result = _google_login(google, _enable_google(auto_app), "same-ip@gmail.com", "same-ip-google-subject")
+    google_result = _google_login(
+        google, _enable_google(auto_app), "same-ip@gmail.com", "same-ip-google-subject", accepted=True,
+    )
     assert google_result.status_code == 200, google_result.text
     assert _balance(google) == {"balance": 0, "history": [], "welcome_credit_pending": True}
 
@@ -180,7 +189,7 @@ def test_google_and_email_existing_account_rules(auto_app, db_engine):
 
     new_google = _client(auto_app, "203.0.113.20")
     email = "new-google@gmail.com"
-    first = _google_login(new_google, verifier, email, "new-google-subject")
+    first = _google_login(new_google, verifier, email, "new-google-subject", accepted=True)
     assert first.status_code == 200, first.text
     assert _balance(new_google)["balance"] == 20
     # A new browser login to the existing identity does not issue a second credit.
@@ -198,6 +207,9 @@ def test_google_and_email_existing_account_rules(auto_app, db_engine):
     with WorkspaceSession(db_engine) as db:
         marked = db.scalar(select(User).where(User.email_normalized == marked_email))
         assert marked.id == result.json()["user"]["id"] and marked.email_verified_at is not None
+        assert marked.accepted_terms_version == TERMS_VERSION and marked.terms_accepted_at is not None
+        new = db.scalar(select(User).where(User.email_normalized == email))
+        assert new.accepted_terms_version == TERMS_VERSION and new.terms_accepted_at is not None
 
 
 def test_missing_ip_and_policy_failure_hold_credit_without_blocking_auth(auto_app, monkeypatch):
@@ -232,7 +244,7 @@ def test_failed_decision_insert_recovers_to_owner_review_on_login(auto_app, db_e
             assert _verify(initial, _signup(initial, email)).status_code == 200
         else:
             verifier = _enable_google(auto_app)
-            assert _google_login(initial, verifier, email, "recovery-google-subject").status_code == 200
+            assert _google_login(initial, verifier, email, "recovery-google-subject", accepted=True).status_code == 200
     finally:
         event.remove(WelcomeCreditDecision, "before_insert", fail_decision_insert)
 

@@ -44,19 +44,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
   })
 
-  const googleMutation = useMutation({
-    mutationFn: (credential: string) => googleLogin(credential).then((res) => res.user),
-    onSuccess: async (user) => {
-      await queryClient.cancelQueries({ queryKey: ['me'] })
-      queryClient.setQueryData(['me'], user)
-    },
-  })
+  const loginWithGoogle: AuthContextValue['loginWithGoogle'] = async (...args) => {
+    const { user } = await googleLogin(...args)
+    await queryClient.cancelQueries({ queryKey: ['me'] })
+    queryClient.setQueryData(['me'], user)
+    return user
+  }
 
   const value: AuthContextValue = {
     user: meQuery.data ?? null,
     isLoading: meQuery.isLoading,
     login: (email: string, password: string) => loginMutation.mutateAsync({ email, password }),
-    loginWithGoogle: (credential: string) => googleMutation.mutateAsync(credential),
+    loginWithGoogle,
     logout: () => logoutMutation.mutateAsync(),
   }
 

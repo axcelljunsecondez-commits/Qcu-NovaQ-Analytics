@@ -15,6 +15,7 @@ from tests.helpers import (
     csrf_header,
     login,
 )
+from tests.test_saas_auth import TERMS_VERSION
 
 
 def admin_client(db_engine, client):
@@ -110,7 +111,12 @@ def test_invalid_role_422(db_engine, client):
 
 
 def test_admin_lists_users(db_engine, client):
-    signup = client.post("/auth/register", json={"email": "registered@example.com", "password": "passphrase123!"})
+    signup = client.post(
+        "/auth/register",
+        json={
+            "email": "registered@example.com", "password": "passphrase123!", "accepted_terms_version": TERMS_VERSION,
+        },
+    )
     assert signup.status_code == 200, signup.text
     create_user(db_engine, "a@example.com", "pw")
     create_user(db_engine, "b@example.com", "pw")

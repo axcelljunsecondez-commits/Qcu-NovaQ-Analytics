@@ -10,8 +10,11 @@ from sqlalchemy import func, select
 
 from backend.api import auth
 from backend.api.google_auth import InvalidGoogleCredential, OfficialGoogleTokenVerifier
+from backend.db.billing_models import BillingEntry, WelcomeCreditDecision
 from backend.db.models import AuthChallenge, AuthIdentity, SessionRecord, User
 from tests.helpers import SESSION_COOKIE, clear_cookies, create_user, csrf_header, login
+
+TERMS_VERSION = "2026-12-03"
 
 
 def _token(message) -> str:
@@ -49,8 +52,13 @@ def _nonce(client, *, authenticated: bool = False) -> str:
 
 
 def test_registration_is_unverified_analyst_without_session(db_engine, client, email_sender):
+    before = datetime.now(timezone.utc)
     response = client.post(
-        "/auth/register", json={"email": "  New@Example.com ", "password": "password123"}
+        "/auth/register",
+        json={
+            "email": "  New@Example.com ", "password": "password123",
+            "accepted_terms_version": TERMS_VERSION, "terms_accepted_at": "2000-01-01T00:00:00Z",
+        },
     )
     assert response.status_code == 200
     assert SESSION_COOKIE not in client.cookies
@@ -58,17 +66,57 @@ def test_registration_is_unverified_analyst_without_session(db_engine, client, e
         user = db.execute(select(User).where(User.email_normalized == "new@example.com")).scalar_one()
         assert user.role == "analyst"
         assert user.email_verified_at is None
+        assert user.accepted_terms_version == TERMS_VERSION
+        accepted_at = user.terms_accepted_at
+        assert accepted_at is not None
+        assert before <= accepted_at.replace(tzinfo=accepted_at.tzinfo or timezone.utc) <= datetime.now(timezone.utc)
         challenge = db.execute(select(AuthChallenge)).scalar_one()
         assert challenge.token_hash != _token(email_sender.messages[0]).encode()
 
 
+@pytest.mark.parametrize(
+    "consent,error_code",
+    [({}, "terms_acceptance_required"), ({"accepted_terms_version": "2026-12-02"}, "terms_version_mismatch")],
+)
+def test_email_signup_requires_current_terms_before_any_account_lookup(
+    db_engine, client, email_sender, consent, error_code,
+):
+    existing = create_user(db_engine, "legacy@example.com", "password123", verified=False)
+    first = client.post(
+        "/auth/register", json={"email": "unknown@example.com", "password": "password123", **consent},
+    )
+    second = client.post(
+        "/auth/register", json={"email": existing.email, "password": "password123", **consent},
+    )
+    assert first.status_code == second.status_code == 400
+    assert first.json()["code"] == second.json()["code"] == error_code
+    assert first.json()["detail"] == second.json()["detail"]
+    assert not email_sender.messages
+    assert SESSION_COOKIE not in client.cookies
+    with auth_session(db_engine) as db:
+        assert db.scalars(select(User.id)).all() == [existing.id]
+        assert db.scalar(select(AuthChallenge.id)) is None
+        assert db.scalar(select(BillingEntry.id)) is None
+        assert db.scalar(select(WelcomeCreditDecision.account_id)) is None
+
+
 def test_duplicate_normalized_registration_is_generic_and_cooldown_applies(db_engine, client, email_sender):
-    first = client.post("/auth/register", json={"email": "same@example.com", "password": "password123"})
-    second = client.post("/auth/register", json={"email": " SAME@example.com ", "password": "different123"})
+    first = client.post(
+        "/auth/register",
+        json={"email": "same@example.com", "password": "password123", "accepted_terms_version": TERMS_VERSION},
+    )
+    with auth_session(db_engine) as db:
+        accepted_at = db.scalar(select(User.terms_accepted_at))
+        assert accepted_at is not None
+    second = client.post(
+        "/auth/register",
+        json={"email": " SAME@example.com ", "password": "different123", "accepted_terms_version": TERMS_VERSION},
+    )
     assert first.json() == second.json()
     assert len(email_sender.messages) == 1
     with auth_session(db_engine) as db:
         assert db.scalar(select(func.count(User.id))) == 1
+        assert db.scalar(select(User.terms_accepted_at)) == accepted_at
 
 
 def test_unverified_login_has_stable_code(db_engine, client):
@@ -79,7 +127,10 @@ def test_unverified_login_has_stable_code(db_engine, client):
 
 
 def test_verification_is_single_use_and_normalized_login_works(db_engine, client, email_sender):
-    client.post("/auth/register", json={"email": "verify@example.com", "password": "password123"})
+    assert client.post(
+        "/auth/register",
+        json={"email": "verify@example.com", "password": "password123", "accepted_terms_version": TERMS_VERSION},
+    ).status_code == 200
     raw = _token(email_sender.messages[-1])
     assert client.post("/auth/verify-email", json={"token": raw}).status_code == 200
     replay = client.post("/auth/verify-email", json={"token": raw})
@@ -135,16 +186,64 @@ def test_google_login_creates_verified_analyst_and_normal_session(db_engine, app
     verifier = _enable_google(app)
     nonce = _nonce(client)
     verifier.claims = {"sub": "sub-1", "email": "person@gmail.com", "email_verified": True, "nonce": nonce}
-    response = client.post("/auth/google", json={"credential": "credential-value-long"})
+    before = datetime.now(timezone.utc)
+    response = client.post(
+        "/auth/google",
+        json={
+            "credential": "credential-value-long",
+            "accepted_terms_version": TERMS_VERSION,
+            "terms_accepted_at": "2000-01-01T00:00:00Z",
+        },
+    )
     assert response.status_code == 200
     assert response.json()["user"]["role"] == "analyst"
     assert response.json()["user"]["has_password"] is False
+    assert "accepted_terms_version" not in response.json()["user"]
+    assert "terms_accepted_at" not in response.json()["user"]
     assert SESSION_COOKIE in client.cookies
     with auth_session(db_engine) as db:
         user = db.execute(select(User).where(User.email_normalized == "person@gmail.com")).scalar_one()
         identity = db.execute(select(AuthIdentity)).scalar_one()
         assert identity.user_id == user.id
         assert identity.provider_subject == "sub-1"
+        assert user.accepted_terms_version == TERMS_VERSION
+        accepted_at = user.terms_accepted_at
+        assert accepted_at is not None
+        assert before <= accepted_at.replace(tzinfo=accepted_at.tzinfo or timezone.utc) <= datetime.now(timezone.utc)
+    clear_cookies(client)
+    verifier.claims["nonce"] = _nonce(client)
+    assert client.post("/auth/google", json={"credential": "credential-value-long"}).status_code == 200
+    with auth_session(db_engine) as db:
+        assert db.scalar(select(User.terms_accepted_at)) == accepted_at
+
+
+@pytest.mark.parametrize(
+    "consent,error_code",
+    [({}, "terms_acceptance_required"), ({"accepted_terms_version": "2026-12-02"}, "terms_version_mismatch")],
+)
+def test_google_signup_requires_current_terms_and_a_fresh_nonce(db_engine, app, client, consent, error_code):
+    verifier = _enable_google(app)
+    verifier.claims = {
+        "sub": "new-sub", "email": "new@gmail.com", "email_verified": True, "nonce": _nonce(client),
+    }
+    payload = {"credential": "credential-value-long"}
+    rejected = client.post("/auth/google", json={**payload, **consent})
+    assert rejected.status_code == 400
+    assert rejected.json()["code"] == error_code
+    assert SESSION_COOKIE not in client.cookies
+    with auth_session(db_engine) as db:
+        assert db.scalar(select(User.id)) is None
+        assert db.scalar(select(AuthIdentity.id)) is None
+        assert db.scalar(select(SessionRecord.id)) is None
+        assert db.scalar(select(BillingEntry.id)) is None
+        assert db.scalar(select(WelcomeCreditDecision.account_id)) is None
+
+    accepted = {**payload, "accepted_terms_version": TERMS_VERSION}
+    replay = client.post("/auth/google", json=accepted)
+    assert replay.status_code == 401
+    assert replay.json()["code"] == "invalid_google_credential"
+    verifier.claims["nonce"] = _nonce(client)
+    assert client.post("/auth/google", json=accepted).status_code == 200
 
 
 def test_google_existing_subject_ignores_changed_email(db_engine, app, client):
@@ -159,6 +258,9 @@ def test_google_existing_subject_ignores_changed_email(db_engine, app, client):
     assert response.status_code == 200
     assert response.json()["user"]["id"] == user.id
     assert response.json()["user"]["email"] == "original@gmail.com"
+    with auth_session(db_engine) as db:
+        stored = db.get(User, user.id)
+        assert stored.accepted_terms_version is None and stored.terms_accepted_at is None
 
 
 def test_google_links_gmail_but_requires_explicit_link_for_third_party(db_engine, app, client):
@@ -203,7 +305,9 @@ def test_google_nonce_missing_replay_and_invalid_credential_rejected(app, client
     assert client.post("/auth/google", json={"credential": "credential-value-long"}).status_code == 401
     verifier.failure = False
     verifier.claims = {"sub": "sub", "email": "x@gmail.com", "email_verified": True, "nonce": nonce}
-    assert client.post("/auth/google", json={"credential": "credential-value-long"}).status_code == 200
+    assert client.post(
+        "/auth/google", json={"credential": "credential-value-long", "accepted_terms_version": TERMS_VERSION},
+    ).status_code == 200
     clear_cookies(client)
     client.cookies.set("novaq_google_nonce", nonce)
     assert client.post("/auth/google", json={"credential": "credential-value-long"}).status_code == 401
